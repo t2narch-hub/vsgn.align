@@ -1,0 +1,6 @@
+title: "Crop"
+tooltip: |
+  Select elements, then click Crop: the crop region of the active view
+  is fitted around the selection (5 mm paper margin).
+  The previous crop state is remembered for Uncrop.
+author: Tu Thanh Nhan

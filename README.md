@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.109
+**Version:** 1.110
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -30,6 +30,12 @@ spot elevations and viewports in Revit.
 * **Arrange**: place tags around the view crop region (Left & Right / Top & Bottom / All sides).
 * **Settings**: gap between texts in % of the text height (default 15%), saved per user.
 * **About**: Vsgn-Align version, author and Revit version (include it when reporting problems).
+
+| Panel | Command | Description |
+|---|---|---|
+| View | Crop | Fit the crop region of the active view around the selected elements (5 mm paper margin) |
+| View | Uncrop | Restore the crop state the view had before Crop (or turn the crop off) |
+| View | Quick Arrange | Select view(s) on a sheet: grids / levels switch to 2D and their ends are set a given distance (mm on paper) outside the crop region |
 
 Select elements first and click a command, or click a command, pick elements and press **Finish**.
 
@@ -65,6 +71,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.110** – New View panel: Crop, Uncrop, Quick Arrange (grids / levels to 2D around the crop region).
 * **1.109** – Untangle: a leader running through or close beside the end of another text now counts as a crossing (long texts were partly ignored).
 * **1.108** – Spot elevations: alignment uses the text, not the shoulder. Leader elbows (spot shoulders, text note leaders) keep their horizontal position when the text moves; the horizontal segment stretches instead.
 * **1.107** – Align Left / Right and Untangle V + Left / Right also apply Revit's Align Text Left / Right to text notes, so the lines inside multi-line notes line up too.
