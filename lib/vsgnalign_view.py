@@ -63,6 +63,15 @@ def _cfg():
     return script.get_config(CONFIG_SECTION)
 
 
+def _get_saved(cfg, key):
+    """Saved value or "" - never raises when the option does not exist yet."""
+    try:
+        value = cfg.get_option(key, "")
+    except Exception:
+        return ""
+    return value or ""
+
+
 def _crop_key(view):
     return "crop_" + view.UniqueId.replace("-", "_")
 
@@ -104,7 +113,7 @@ def _save_crop_state(view):
     """Remember the crop state before the first Crop (kept until Uncrop)."""
     cfg = _cfg()
     key = _crop_key(view)
-    if cfg.get_option(key, None):
+    if _get_saved(cfg, key):
         return  # already saved by an earlier Crop: keep the original state
     box = view.CropBox
     state = {
@@ -225,7 +234,7 @@ def uncrop():
         return
     cfg = _cfg()
     key = _crop_key(view)
-    raw = cfg.get_option(key, None)
+    raw = _get_saved(cfg, key)
 
     t = Transaction(doc, "Vsgn-Align - Uncrop")
     t.Start()

@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.110
+**Version:** 1.111
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -71,6 +71,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.111** – Fix Crop error 'Parameter does not exist in config file' on the first Crop of a view.
 * **1.110** – New View panel: Crop, Uncrop, Quick Arrange (grids / levels to 2D around the crop region).
 * **1.109** – Untangle: a leader running through or close beside the end of another text now counts as a crossing (long texts were partly ignored).
 * **1.108** – Spot elevations: alignment uses the text, not the shoulder. Leader elbows (spot shoulders, text note leaders) keep their horizontal position when the text moves; the horizontal segment stretches instead.
