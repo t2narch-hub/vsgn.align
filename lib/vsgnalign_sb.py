@@ -3,29 +3,39 @@
 vsgnalign_sb.py - SB Manager (section box manager) of the Vsgn-Align extension.
 Author: Tu Thanh Nhan
 
-Saves the section box of the active 3D view as a 3D view that is filed in the
-Project Browser by the browser-organization parameters:
+Modeless window: it stays open while you keep modeling in Revit. Every action
+that reads or changes the model runs through an ExternalEvent (valid API context).
+
+Saved section boxes are 3D views filed in the Project Browser by the
+browser-organization parameters:
     level 1 (e.g. OSPL_1 View Folder) = chosen folder, e.g. "C. Working - Vincent"
     level 2 (e.g. OSPL_2 View Group)  = "3D view draft"
     level 3 (e.g. OSPL_3 View Type)   = zone, e.g. "Zone 1"
-Saved boxes can be applied back to the working 3D view, opened, updated from the
-current section box, renamed or deleted.
+A small thumbnail of each saved view is cached in %APPDATA%\\pyRevit\\VsgnAlign.
 
 Compatible with Revit 2017 - 2026 (IronPython 2.7 and CPython 3 engines).
 """
 
 import json
+import os
 import re
+import shutil
+import tempfile
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, View, View3D, ViewDuplicateOption, Transaction,
-    StorageType,
+    StorageType, ElementId, ImageExportOptions, ExportRange, ZoomFitType,
+    FitDirectionType, ImageFileType, ImageResolution,
 )
+from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 
-from pyrevit import revit, forms, script
+from pyrevit import HOST_APP, revit, forms, script
 
+from System import Uri, UriKind
+from System.Collections.Generic import List
 from System.Windows import FontWeights
 from System.Windows.Controls import TreeViewItem
+from System.Windows.Media.Imaging import BitmapImage, BitmapCacheOption, BitmapCreateOptions
 
 __author__ = "Tu Thanh Nhan"
 
@@ -34,6 +44,9 @@ CONFIG_SECTION = "VsgnAlign"
 DEFAULT_GROUP = "3D view draft"
 NO_ZONE = "(No zone)"
 KEYWORDS = ("view folder", "view group", "view type")   # name fallbacks per level
+THUMB_PX = 360
+
+_WINDOW = None   # the single open SB Manager window
 
 
 # --------------------------------------------------------------------------
@@ -86,8 +99,6 @@ def _string_params(view):
 
 
 def _browser_params(doc, view):
-    """Parameter names used by the Project Browser organization for this view
-    (level 1, 2, 3...). Empty list when it cannot be read."""
     names = []
     try:
         from Autodesk.Revit.DB import BrowserOrganization
@@ -131,14 +142,107 @@ def _load_json(value, default):
         return default
 
 
+def _safe(text):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", text or "doc")
+
+
+def _doc_uid(doc):
+    try:
+        return doc.ProjectInformation.UniqueId
+    except Exception:
+        return doc.Title
+
+
+# --------------------------------------------------------------------------
+# Thumbnails
+# --------------------------------------------------------------------------
+def _thumb_dir(doc_uid):
+    base = os.environ.get("APPDATA") or tempfile.gettempdir()
+    folder = os.path.join(base, "pyRevit", "VsgnAlign", "sb_thumbs", _safe(doc_uid))
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    return folder
+
+
+def _thumb_path(doc_uid, view_uid):
+    return os.path.join(_thumb_dir(doc_uid), _safe(view_uid) + ".png")
+
+
+def _make_thumb(doc, view, doc_uid):
+    """Export a small PNG of the view (API context only). Returns the path or None."""
+    tmp = tempfile.mkdtemp(prefix="vsgnsb_")
+    try:
+        opt = ImageExportOptions()
+        opt.ExportRange = ExportRange.SetOfViews
+        ids = List[ElementId]()
+        ids.Add(view.Id)
+        opt.SetViewsAndSheets(ids)
+        opt.FilePath = os.path.join(tmp, "thumb")
+        opt.ZoomType = ZoomFitType.FitToPage
+        opt.FitDirection = FitDirectionType.Horizontal
+        opt.PixelSize = THUMB_PX
+        opt.HLRandWFViewsFileType = ImageFileType.PNG
+        opt.ShadowViewsFileType = ImageFileType.PNG
+        opt.ImageResolution = ImageResolution.DPI_72
+        doc.ExportImage(opt)
+        pngs = [f for f in os.listdir(tmp) if f.lower().endswith(".png")]
+        if not pngs:
+            return None
+        target = _thumb_path(doc_uid, view.UniqueId)
+        if os.path.exists(target):
+            os.remove(target)
+        shutil.move(os.path.join(tmp, pngs[0]), target)
+        return target
+    except Exception:
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _bitmap(path):
+    bi = BitmapImage()
+    bi.BeginInit()
+    bi.UriSource = Uri(path, UriKind.Absolute)
+    bi.CacheOption = BitmapCacheOption.OnLoad          # do not lock the file
+    bi.CreateOptions = BitmapCreateOptions.IgnoreImageCache
+    bi.EndInit()
+    return bi
+
+
+# --------------------------------------------------------------------------
+# External event: runs queued jobs in Revit's API context
+# --------------------------------------------------------------------------
+class _JobHandler(IExternalEventHandler):
+    __namespace__ = "VsgnAlignSB"   # required by pythonnet 3 (CPython engine)
+
+    def __init__(self):
+        self.jobs = []
+        self.on_error = None
+
+    def Execute(self, uiapp):
+        jobs, self.jobs = self.jobs, []
+        for job in jobs:
+            try:
+                job(uiapp)
+            except Exception as ex:
+                if self.on_error is not None:
+                    try:
+                        self.on_error(ex)
+                    except Exception:
+                        pass
+
+    def GetName(self):
+        return "Vsgn-Align SB Manager"
+
+
 # --------------------------------------------------------------------------
 # Window
 # --------------------------------------------------------------------------
 XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Vsgn-Align - SB Manager" Width="540" Height="680"
-        MinWidth="460" MinHeight="520" WindowStartupLocation="CenterScreen"
+        Title="Vsgn-Align - SB Manager" Width="760" Height="660"
+        MinWidth="620" MinHeight="520" WindowStartupLocation="CenterScreen"
         ShowInTaskbar="False" FontSize="12" ResizeMode="CanResizeWithGrip">
   <Window.Resources>
     <Style TargetType="Button">
@@ -150,6 +254,7 @@ XAML = u"""
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -159,7 +264,7 @@ XAML = u"""
 
     <Grid Grid.Row="0">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="150"/>
+        <ColumnDefinition Width="130"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
       <Grid.RowDefinitions>
@@ -172,10 +277,10 @@ XAML = u"""
       <TextBox Grid.Row="1" Grid.Column="1" x:Name="tb_group" Margin="0,3" Padding="2"/>
     </Grid>
 
-    <Expander Grid.Row="1" Header="Browser parameters" Margin="0,4,0,6">
+    <Expander Grid.Row="1" Header="Browser parameters" Margin="0,4,0,4">
       <Grid Margin="4">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="146"/>
+          <ColumnDefinition Width="126"/>
           <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
@@ -192,9 +297,35 @@ XAML = u"""
       </Grid>
     </Expander>
 
-    <TreeView Grid.Row="2" x:Name="tree" Margin="0,0,0,6"/>
+    <DockPanel Grid.Row="2" Margin="0,0,0,4" LastChildFill="True">
+      <Button DockPanel.Dock="Right" x:Name="btn_refresh" Content="Refresh" Margin="3,0,0,0"/>
+      <TextBlock x:Name="lbl_current" VerticalAlignment="Center" FontWeight="Bold"
+                 TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
 
-    <Grid Grid.Row="3" Margin="0,0,0,4">
+    <Grid Grid.Row="3" Margin="0,0,0,6">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="8"/>
+        <ColumnDefinition Width="300"/>
+      </Grid.ColumnDefinitions>
+      <TreeView Grid.Column="0" x:Name="tree"/>
+      <Border Grid.Column="2" BorderBrush="#FFB0B0B0" BorderThickness="1" Background="White">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Image x:Name="img_thumb" Stretch="Uniform" Margin="4"/>
+          <TextBlock x:Name="lbl_thumb" Grid.Row="0" Text="Select a saved view"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                     Foreground="#FF909090" TextWrapping="Wrap" TextAlignment="Center"/>
+          <Button Grid.Row="1" x:Name="btn_thumb" Content="Refresh Thumbnail" Margin="4"/>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <Grid Grid.Row="4" Margin="0,0,0,4">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="80"/>
         <ColumnDefinition Width="*"/>
@@ -203,7 +334,7 @@ XAML = u"""
       <TextBox Grid.Column="1" x:Name="tb_name" Padding="2"/>
     </Grid>
 
-    <GroupBox Grid.Row="4" Header="Zone" Margin="0,2">
+    <GroupBox Grid.Row="5" Header="Zone" Margin="0,2">
       <UniformGrid Columns="3">
         <Button x:Name="btn_zone_new" Content="New Zone"/>
         <Button x:Name="btn_zone_rename" Content="Rename Zone"/>
@@ -211,7 +342,7 @@ XAML = u"""
       </UniformGrid>
     </GroupBox>
 
-    <GroupBox Grid.Row="5" Header="Section box view" Margin="0,2">
+    <GroupBox Grid.Row="6" Header="Section box view" Margin="0,2">
       <UniformGrid Columns="3">
         <Button x:Name="btn_save" Content="Save Current SB" FontWeight="Bold"/>
         <Button x:Name="btn_apply" Content="Apply to Current View"/>
@@ -222,7 +353,7 @@ XAML = u"""
       </UniformGrid>
     </GroupBox>
 
-    <TextBlock Grid.Row="6" x:Name="status" Margin="2,6,2,0" TextWrapping="Wrap"
+    <TextBlock Grid.Row="7" x:Name="status" Margin="2,6,2,0" TextWrapping="Wrap"
                Foreground="#FF505050"/>
   </Grid>
 </Window>
@@ -230,27 +361,32 @@ XAML = u"""
 
 
 class SBManager(forms.WPFWindow):
-    def __init__(self):
+    def __init__(self, uiapp, handler, event):
         forms.WPFWindow.__init__(self, XAML, literal_string=True)
-        self.doc = revit.doc
-        self.active = self.doc.ActiveView
+        self.uiapp = uiapp
+        self.handler = handler
+        self.event = event
+        self.handler.on_error = lambda ex: self.say(u"Error: {}".format(ex))
+        self.doc = uiapp.ActiveUIDocument.Document
+        self.doc_uid = _doc_uid(self.doc)    # cached: no API calls from the UI thread
+        self.active = uiapp.ActiveUIDocument.ActiveView
         self.cfg = script.get_config(CONFIG_SECTION)
-        self.open_view = None
-        self._views = {}        # tag -> view
-        self._expanded = None   # zone names expanded before a refresh
+        self._views = {}        # tag -> (ElementId, name, uniqueId)
+        self._expanded = None
         self._loading = True
 
         self._init_params()
         self._init_folder()
         self.c("tb_group").Text = _cfg_get(self.cfg, "sb_group", DEFAULT_GROUP) or DEFAULT_GROUP
 
-        for name, handler in (
+        for name, handler_fn in (
                 ("btn_zone_new", self.on_zone_new), ("btn_zone_rename", self.on_zone_rename),
                 ("btn_zone_delete", self.on_zone_delete), ("btn_save", self.on_save),
                 ("btn_apply", self.on_apply), ("btn_open", self.on_open),
                 ("btn_update", self.on_update), ("btn_rename", self.on_rename),
-                ("btn_delete", self.on_delete)):
-            self.c(name).Click += handler
+                ("btn_delete", self.on_delete), ("btn_refresh", self.on_refresh),
+                ("btn_thumb", self.on_thumb)):
+            self.c(name).Click += handler_fn
         for name in ("cb_p1", "cb_p2", "cb_p3"):
             self.c(name).SelectionChanged += self.on_params_changed
         self.c("cb_folder").SelectionChanged += self.on_folder_changed
@@ -259,8 +395,14 @@ class SBManager(forms.WPFWindow):
         self.c("tree").SelectedItemChanged += self.on_tree_selected
         self.c("tree").MouseDoubleClick += self.on_open
 
+        try:
+            self.uiapp.ViewActivated += self.on_view_activated
+        except Exception:
+            pass
+        self.Closed += self.on_closed
+
         self._loading = False
-        self.refresh()
+        self.refresh()   # constructed inside the command -> valid API context
 
     # ---------------------------------------------------------------- basics
     def c(self, name):
@@ -278,6 +420,22 @@ class SBManager(forms.WPFWindow):
     def params(self):
         return tuple((self.c(n).SelectedItem or "") for n in ("cb_p1", "cb_p2", "cb_p3"))
 
+    def post(self, job, message="Working..."):
+        """Queue a job for Revit's API context."""
+        self.say(message)
+        self.handler.jobs.append(job)
+        self.event.Raise()
+
+    def _context(self, uiapp):
+        """(uidoc, active view) when the project of this window is active, else None."""
+        uidoc = uiapp.ActiveUIDocument
+        if uidoc is None or not uidoc.Document.Equals(self.doc):
+            self.say("Switch back to the project this window was opened from.")
+            return None
+        self.active = uidoc.ActiveView
+        return uidoc
+
+    # ------------------------------------------------------------- settings
     def _init_params(self):
         names = _string_params(self.active) if self.active is not None else []
         detected = _browser_params(self.doc, self.active) if self.active is not None else []
@@ -313,11 +471,7 @@ class SBManager(forms.WPFWindow):
 
     # ---------------------------------------------------------- zone storage
     def _zone_key(self):
-        try:
-            doc_id = self.doc.ProjectInformation.UniqueId
-        except Exception:
-            doc_id = self.doc.Title
-        return "{}||{}||{}".format(doc_id, self.folder(), self.group())
+        return u"{}||{}||{}".format(self.doc_uid, self.folder(), self.group())
 
     def _saved_zones(self):
         data = _load_json(_cfg_get(self.cfg, "sb_zones", ""), {})
@@ -328,7 +482,7 @@ class SBManager(forms.WPFWindow):
         data[self._zone_key()] = sorted(set(z for z in zones if z), key=_natural)
         _cfg_set(self.cfg, "sb_zones", json.dumps(data))
 
-    # ----------------------------------------------------------------- tree
+    # ------------------------------------------------- tree (API context only)
     def _views_by_zone(self):
         p1, p2, p3 = self.params()
         folder, group = self.folder(), self.group()
@@ -349,16 +503,19 @@ class SBManager(forms.WPFWindow):
     def refresh(self, select=None):
         tree = self.c("tree")
         if self._expanded is None:
-            self._expanded = set()
             keep_all = True
+            self._expanded = set()
         else:
             keep_all = False
-            self._expanded = set()
-            for item in tree.Items:
-                if item.IsExpanded:
-                    self._expanded.add(str(item.Tag))
+            self._expanded = set(str(i.Tag) for i in tree.Items if i.IsExpanded)
+        if select is None and tree.SelectedItem is not None:
+            select = str(tree.SelectedItem.Tag)
         tree.Items.Clear()
         self._views = {}
+
+        active_id = _id_str(self.active.Id) if self.active is not None else ""
+        self.c("lbl_current").Text = u"Current view: {}".format(
+            self.active.Name if self.active is not None else "-")
 
         p1, p2, p3 = self.params()
         if not p1 or not p2:
@@ -372,20 +529,22 @@ class SBManager(forms.WPFWindow):
         if not zones:
             self.say("No saved section boxes yet. Create a section box in a 3D view, "
                      "click New Zone, then Save Current SB.")
+        else:
+            self.say("Ready.")
         for z in sorted(zones, key=lambda k: (k == "", _natural(k))):
             views = sorted(zones[z], key=lambda v: _natural(v.Name))
             node = TreeViewItem()
             node.Header = u"{}  ({})".format(z or NO_ZONE, len(views))
             node.Tag = u"zone|" + z
-            node.IsExpanded = keep_all or (node.Tag in self._expanded) or (select == node.Tag)
+            node.IsExpanded = keep_all or (node.Tag in self._expanded)
             for v in views:
                 leaf = TreeViewItem()
-                leaf.Header = v.Name
                 leaf.Tag = u"view|" + _id_str(v.Id)
-                if self.active is not None and _id_str(v.Id) == _id_str(self.active.Id):
+                leaf.Header = v.Name
+                if _id_str(v.Id) == active_id:
                     leaf.FontWeight = FontWeights.Bold
                     leaf.Header = v.Name + u"   (current view)"
-                self._views[leaf.Tag] = v
+                self._views[leaf.Tag] = (v.Id, v.Name, v.UniqueId)
                 node.Items.Add(leaf)
                 if select == leaf.Tag:
                     node.IsExpanded = True
@@ -394,19 +553,20 @@ class SBManager(forms.WPFWindow):
             if select == node.Tag:
                 node.IsSelected = True
 
+    # --------------------------------------------------------------- selection
     def selected(self):
-        """('zone', name) / ('view', view, zone) / (None,)"""
+        """('zone', name) / ('view', tag, zone) / (None,)"""
         item = self.c("tree").SelectedItem
         if item is None:
             return (None,)
         tag = str(item.Tag)
         if tag.startswith("zone|"):
             return ("zone", tag[5:])
-        view = self._views.get(tag)
-        if view is None:
+        if tag not in self._views:
             return (None,)
-        zone = str(item.Parent.Tag)[5:] if item.Parent is not None else ""
-        return ("view", view, zone)
+        parent = item.Parent
+        zone = str(parent.Tag)[5:] if isinstance(parent, TreeViewItem) else ""
+        return ("view", tag, zone)
 
     def selected_zone(self):
         sel = self.selected()
@@ -415,6 +575,51 @@ class SBManager(forms.WPFWindow):
         if sel[0] == "view":
             return sel[2]
         return None
+
+    def _view_of(self, tag):
+        """Element of a saved view (API context only); None if it was deleted."""
+        info = self._views.get(tag)
+        if info is None:
+            return None
+        v = self.doc.GetElement(info[0])
+        return v if isinstance(v, View3D) else None
+
+    # -------------------------------------------------------------- thumbnail
+    def show_thumb(self, tag):
+        img, lbl = self.c("img_thumb"), self.c("lbl_thumb")
+        info = self._views.get(tag)
+        if info is None:
+            img.Source = None
+            lbl.Text = "Select a saved view"
+            return
+        path = _thumb_path(self.doc_uid, info[2])
+        if os.path.exists(path):
+            try:
+                img.Source = _bitmap(path)
+                lbl.Text = ""
+                return
+            except Exception:
+                pass
+        img.Source = None
+        lbl.Text = "Creating thumbnail..."
+        self.post(lambda uiapp: self._job_thumb(uiapp, tag), "Creating thumbnail...")
+
+    def _job_thumb(self, uiapp, tag):
+        if self._context(uiapp) is None:
+            return
+        v = self._view_of(tag)
+        if v is None:
+            self.refresh()
+            return
+        path = _make_thumb(self.doc, v, self.doc_uid)
+        sel = self.selected()
+        if sel[0] == "view" and sel[1] == tag:
+            if path:
+                self.c("img_thumb").Source = _bitmap(path)
+                self.c("lbl_thumb").Text = ""
+            else:
+                self.c("lbl_thumb").Text = "Thumbnail not available"
+        self.say("Ready.")
 
     # -------------------------------------------------------------- naming
     def _names(self):
@@ -431,13 +636,13 @@ class SBManager(forms.WPFWindow):
 
     def _suggest(self, zone):
         prefix = u"SB - {} - ".format(zone) if zone else u"SB - "
-        names = self._names()
+        used = set(info[1] for info in self._views.values())
         k = 1
-        while u"{}{:02d}".format(prefix, k) in names:
+        while u"{}{:02d}".format(prefix, k) in used:
             k += 1
         return u"{}{:02d}".format(prefix, k)
 
-    # ---------------------------------------------------------- transactions
+    # --------------------------------------------------------- transactions
     def _run(self, name, work):
         t = Transaction(self.doc, "Vsgn-Align - " + name)
         t.Start()
@@ -454,56 +659,96 @@ class SBManager(forms.WPFWindow):
     def _active_3d_with_box(self):
         v = self.active
         if not isinstance(v, View3D) or v.IsTemplate:
-            self.say("Open a 3D view with a section box first (the window works on the active view).")
+            self.say("Activate a 3D view with a section box first.")
             return None
         if not v.IsSectionBoxActive:
             self.say("Turn on the section box of the active 3D view first.")
             return None
         return v
 
-    # --------------------------------------------------------------- events
+    # ------------------------------------------------------- Revit events
+    def on_view_activated(self, sender, args):
+        try:
+            if args.Document is not None and args.Document.Equals(self.doc):
+                self.active = args.CurrentActiveView
+                self.refresh()
+        except Exception:
+            pass
+
+    def on_closed(self, sender, args):
+        global _WINDOW
+        try:
+            self.uiapp.ViewActivated -= self.on_view_activated
+        except Exception:
+            pass
+        try:
+            self.event.Dispose()
+        except Exception:
+            pass
+        _WINDOW = None
+
+    # ---------------------------------------------------------- UI events
+    def on_refresh(self, sender, args):
+        def job(uiapp):
+            if self._context(uiapp) is not None:
+                self.refresh()
+        self.post(job)
+
     def on_params_changed(self, sender, args):
         if self._loading:
             return
         for level, value in enumerate(self.params()):
             _cfg_set(self.cfg, "sb_p%d" % (level + 1), value)
-        self.refresh()
+        self.on_refresh(sender, args)
 
     def on_folder_changed(self, sender, args):
         if self._loading:
             return
-        # SelectionChanged fires before Text is updated
         cb = self.c("cb_folder")
         if sender is cb and cb.SelectedItem is not None:
-            cb.Text = str(cb.SelectedItem)
+            cb.Text = str(cb.SelectedItem)   # SelectionChanged fires before Text updates
         _cfg_set(self.cfg, "sb_folder", self.folder())
         _cfg_set(self.cfg, "sb_group", self.group())
         self._expanded = None
-        self.refresh()
+        self.on_refresh(sender, args)
 
     def on_tree_selected(self, sender, args):
         sel = self.selected()
         if sel[0] == "view":
-            self.c("tb_name").Text = sel[1].Name
-            self.say(u"Selected view: {}".format(sel[1].Name))
+            self.c("tb_name").Text = self._views[sel[1]][1]
+            self.show_thumb(sel[1])
         elif sel[0] == "zone":
             self.c("tb_name").Text = self._suggest(sel[1])
+            self.show_thumb(None)
             self.say(u"Zone '{}': Save Current SB adds the active section box here."
                      .format(sel[1] or NO_ZONE))
 
+    def on_thumb(self, sender, args):
+        sel = self.selected()
+        if sel[0] != "view":
+            self.say("Select a saved view first.")
+            return
+        tag = sel[1]
+        self.c("lbl_thumb").Text = "Creating thumbnail..."
+        self.post(lambda uiapp: self._job_thumb(uiapp, tag), "Creating thumbnail...")
+
     def on_zone_new(self, sender, args):
+        count = len([i for i in self.c("tree").Items])
         name = forms.ask_for_string(prompt="New zone name:", title=TITLE,
-                                    default="Zone {}".format(len(self._views_by_zone()) + 1))
+                                    default="Zone {}".format(count + 1))
         if not name or not name.strip():
             return
         name = name.strip()
-        zones = self._saved_zones()
-        zones.append(name)
-        self._store_zones(zones)
-        self.refresh(select=u"zone|" + name)
-        self.c("tb_name").Text = self._suggest(name)
-        self.say(u"Zone '{}' created. Click Save Current SB to add the active section box."
-                 .format(name))
+        self._store_zones(self._saved_zones() + [name])
+
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            self.refresh(select=u"zone|" + name)
+            self.c("tb_name").Text = self._suggest(name)
+            self.say(u"Zone '{}' created. Click Save Current SB to add the active section box."
+                     .format(name))
+        self.post(job)
 
     def on_zone_rename(self, sender, args):
         zone = self.selected_zone()
@@ -515,111 +760,162 @@ class SBManager(forms.WPFWindow):
             return
         new = new.strip()
         p3 = self.params()[2]
-        views = self._views_by_zone().get(zone, [])
-        if views and not p3:
-            self.say("Choose the level-3 (zone) parameter first.")
-            return
 
-        def work():
-            for v in views:
-                _pset(v, p3, new)
-        ok, _ = self._run("Rename Zone", work)
-        if ok:
-            zones = [z for z in self._saved_zones() if z != zone] + [new]
-            self._store_zones(zones)
-            self.refresh(select=u"zone|" + new)
-            self.say(u"Zone renamed to '{}'.".format(new))
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            views = self._views_by_zone().get(zone, [])
+            if views and not p3:
+                self.say("Choose the level-3 (zone) parameter first.")
+                return
+
+            def work():
+                for v in views:
+                    _pset(v, p3, new)
+            ok, _ = self._run("Rename Zone", work)
+            if ok:
+                self._store_zones([z for z in self._saved_zones() if z != zone] + [new])
+                self.refresh(select=u"zone|" + new)
+                self.say(u"Zone renamed to '{}'.".format(new))
+        self.post(job)
 
     def on_zone_delete(self, sender, args):
         zone = self.selected_zone()
         if zone is None:
             self.say("Select a zone to delete.")
             return
-        views = self._views_by_zone().get(zone, [])
-        if views:
-            if self.active is not None and any(_id_str(v.Id) == _id_str(self.active.Id) for v in views):
+        count = sum(1 for info_tag in self._views
+                    if self._zone_of_tag(info_tag) == zone)
+        if count and not forms.alert(
+                u"Delete zone '{}' and its {} 3D view(s)?".format(zone or NO_ZONE, count),
+                title=TITLE, yes=True, no=True):
+            return
+
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            views = self._views_by_zone().get(zone, [])
+            if self.active is not None and any(
+                    _id_str(v.Id) == _id_str(self.active.Id) for v in views):
                 self.say("This zone contains the active view. Open another view first.")
                 return
-            if not forms.alert(u"Delete zone '{}' and its {} 3D view(s)?".format(zone or NO_ZONE, len(views)),
-                               title=TITLE, yes=True, no=True):
-                return
-            ids = [v.Id for v in views]
+            if views:
+                ids = [v.Id for v in views]
+                uids = [v.UniqueId for v in views]
 
-            def work():
-                for i in ids:
-                    self.doc.Delete(i)
-            ok, _ = self._run("Delete Zone", work)
-            if not ok:
-                return
-        self._store_zones([z for z in self._saved_zones() if z != zone])
-        self.refresh()
-        self.say(u"Zone '{}' deleted.".format(zone or NO_ZONE))
+                def work():
+                    for i in ids:
+                        self.doc.Delete(i)
+                ok, _ = self._run("Delete Zone", work)
+                if not ok:
+                    return
+                for u in uids:
+                    self._remove_thumb(u)
+            self._store_zones([z for z in self._saved_zones() if z != zone])
+            self.refresh()
+            self.show_thumb(None)
+            self.say(u"Zone '{}' deleted.".format(zone or NO_ZONE))
+        self.post(job)
 
-    def on_save(self, sender, args):
-        src = self._active_3d_with_box()
-        if src is None:
-            return
-        p1, p2, p3 = self.params()
-        folder, group = self.folder(), self.group()
-        if not p1 or not p2 or not folder:
-            self.say("Choose the folder and the browser parameters first.")
-            return
-        zone = self.selected_zone() or ""
-        if zone and not p3:
-            self.say("Choose the level-3 (zone) parameter first.")
-            return
+    def _zone_of_tag(self, tag):
+        for node in self.c("tree").Items:
+            for leaf in node.Items:
+                if str(leaf.Tag) == tag:
+                    return str(node.Tag)[5:]
+        return None
+
+    def _remove_thumb(self, uid):
         try:
-            if not src.CanViewBeDuplicated(ViewDuplicateOption.Duplicate):
-                self.say("The active view cannot be duplicated.")
-                return
+            path = _thumb_path(self.doc_uid, uid)
+            if os.path.exists(path):
+                os.remove(path)
         except Exception:
             pass
-        name = self._unique((self.c("tb_name").Text or "").strip() or self._suggest(zone))
-        warnings = []
 
-        def work():
-            new_id = src.Duplicate(ViewDuplicateOption.Duplicate)
-            nv = self.doc.GetElement(new_id)
-            nv.Name = name
-            for pname, value in ((p1, folder), (p2, group), (p3, zone)):
-                if not pname:
-                    continue
-                try:
-                    _pset(nv, pname, value)
-                except Exception as ex:
-                    warnings.append(str(ex))
-            nv.SetSectionBox(src.GetSectionBox())
-            nv.IsSectionBoxActive = True
-            return nv
-        ok, nv = self._run("Save Section Box", work)
-        if not ok:
-            return
-        if zone:
-            self._store_zones(self._saved_zones() + [zone])
-        self.refresh(select=u"view|" + _id_str(nv.Id))
-        msg = u"Saved '{}' in {}.".format(name, zone or NO_ZONE)
-        if warnings:
-            msg += u" Warning: " + "; ".join(warnings)
-        self.say(msg)
+    def on_save(self, sender, args):
+        zone = self.selected_zone() or ""
+        typed = (self.c("tb_name").Text or "").strip()
+        sel = self.selected()
+        if sel[0] == "view" and typed == self._views[sel[1]][1]:
+            typed = ""   # name of the selected saved view -> make a new name
+
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            src = self._active_3d_with_box()
+            if src is None:
+                return
+            p1, p2, p3 = self.params()
+            folder, group = self.folder(), self.group()
+            if not p1 or not p2 or not folder:
+                self.say("Choose the folder and the browser parameters first.")
+                return
+            if zone and not p3:
+                self.say("Choose the level-3 (zone) parameter first.")
+                return
+            try:
+                if not src.CanViewBeDuplicated(ViewDuplicateOption.Duplicate):
+                    self.say("The active view cannot be duplicated.")
+                    return
+            except Exception:
+                pass
+            name = self._unique(typed or self._suggest(zone))
+            warnings = []
+
+            def work():
+                nv = self.doc.GetElement(src.Duplicate(ViewDuplicateOption.Duplicate))
+                nv.Name = name
+                for pname, value in ((p1, folder), (p2, group), (p3, zone)):
+                    if not pname:
+                        continue
+                    try:
+                        _pset(nv, pname, value)
+                    except Exception as ex:
+                        warnings.append(str(ex))
+                nv.SetSectionBox(src.GetSectionBox())
+                nv.IsSectionBoxActive = True
+                return nv
+            ok, nv = self._run("Save Section Box", work)
+            if not ok:
+                return
+            if zone:
+                self._store_zones(self._saved_zones() + [zone])
+            _make_thumb(self.doc, nv, self.doc_uid)
+            self.refresh(select=u"view|" + _id_str(nv.Id))
+            self.show_thumb(u"view|" + _id_str(nv.Id))
+            msg = u"Saved '{}' in {}.".format(name, zone or NO_ZONE)
+            if warnings:
+                msg += u" Warning: " + "; ".join(warnings)
+            self.say(msg)
+        self.post(job, "Saving...")
 
     def on_apply(self, sender, args):
         sel = self.selected()
         if sel[0] != "view":
             self.say("Select a saved view first.")
             return
-        v = self.active
-        if not isinstance(v, View3D) or v.IsTemplate:
-            self.say("The active view must be a 3D view.")
-            return
-        stored = sel[1]
+        tag = sel[1]
 
-        def work():
-            v.SetSectionBox(stored.GetSectionBox())
-            v.IsSectionBoxActive = True
-        ok, _ = self._run("Apply Section Box", work)
-        if ok:
-            self.say(u"Section box of '{}' applied to the active view '{}'."
-                     .format(stored.Name, v.Name))
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            v = self.active
+            if not isinstance(v, View3D) or v.IsTemplate:
+                self.say("The active view must be a 3D view.")
+                return
+            stored = self._view_of(tag)
+            if stored is None:
+                self.refresh()
+                self.say("The saved view no longer exists.")
+                return
+
+            def work():
+                v.SetSectionBox(stored.GetSectionBox())
+                v.IsSectionBoxActive = True
+            ok, _ = self._run("Apply Section Box", work)
+            if ok:
+                self.say(u"Section box of '{}' applied to '{}'.".format(stored.Name, v.Name))
+        self.post(job)
 
     def on_open(self, sender, args):
         sel = self.selected()
@@ -627,95 +923,141 @@ class SBManager(forms.WPFWindow):
             if sender is not self.c("tree"):
                 self.say("Select a saved view first.")
             return
-        self.open_view = sel[1]
-        self.Close()
+        tag = sel[1]
+
+        def job(uiapp):
+            uidoc = self._context(uiapp)
+            if uidoc is None:
+                return
+            v = self._view_of(tag)
+            if v is None:
+                self.refresh()
+                self.say("The saved view no longer exists.")
+                return
+            uidoc.ActiveView = v   # ViewActivated refreshes the tree
+            self.say(u"Opened '{}'.".format(v.Name))
+        self.post(job, "Opening...")
 
     def on_update(self, sender, args):
         sel = self.selected()
         if sel[0] != "view":
             self.say("Select the saved view to update.")
             return
-        src = self._active_3d_with_box()
-        if src is None:
-            return
-        target = sel[1]
-        if _id_str(target.Id) == _id_str(src.Id):
-            self.say("The selected view is the active view - nothing to update.")
-            return
+        tag = sel[1]
+        name = self._views[tag][1]
         if not forms.alert(u"Replace the section box of '{}' with the section box of the "
-                           u"active view '{}'?".format(target.Name, src.Name),
-                           title=TITLE, yes=True, no=True):
+                           u"active 3D view?".format(name), title=TITLE, yes=True, no=True):
             return
 
-        def work():
-            target.SetSectionBox(src.GetSectionBox())
-            target.IsSectionBoxActive = True
-            try:
-                if not target.IsLocked:
-                    target.SetOrientation(src.GetOrientation())
-            except Exception:
-                pass
-        ok, _ = self._run("Update Section Box", work)
-        if ok:
-            self.say(u"'{}' updated from the active view.".format(target.Name))
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            src = self._active_3d_with_box()
+            if src is None:
+                return
+            target = self._view_of(tag)
+            if target is None:
+                self.refresh()
+                self.say("The saved view no longer exists.")
+                return
+            same = _id_str(target.Id) == _id_str(src.Id)
+            if not same:
+                def work():
+                    target.SetSectionBox(src.GetSectionBox())
+                    target.IsSectionBoxActive = True
+                    try:
+                        if not target.IsLocked:
+                            target.SetOrientation(src.GetOrientation())
+                    except Exception:
+                        pass
+                ok, _ = self._run("Update Section Box", work)
+                if not ok:
+                    return
+            _make_thumb(self.doc, target, self.doc_uid)
+            self.show_thumb(tag)
+            self.say(u"'{}' updated{}.".format(
+                target.Name, "" if not same else " (thumbnail refreshed - it is the active view)"))
+        self.post(job, "Updating...")
 
     def on_rename(self, sender, args):
         sel = self.selected()
         if sel[0] != "view":
             self.say("Select a saved view, type the new name, then click Rename View.")
             return
-        v = sel[1]
+        tag = sel[1]
         new = (self.c("tb_name").Text or "").strip()
-        if not new or new == v.Name:
+        if not new or new == self._views[tag][1]:
             self.say("Type a new name in 'View name' first.")
             return
-        if new in self._names():
-            self.say(u"A view named '{}' already exists.".format(new))
-            return
 
-        def work():
-            v.Name = new
-        ok, _ = self._run("Rename View", work)
-        if ok:
-            self.refresh(select=u"view|" + _id_str(v.Id))
-            self.say(u"Renamed to '{}'.".format(new))
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            v = self._view_of(tag)
+            if v is None:
+                self.refresh()
+                return
+            if new in self._names():
+                self.say(u"A view named '{}' already exists.".format(new))
+                return
+
+            def work():
+                v.Name = new
+            ok, _ = self._run("Rename View", work)
+            if ok:
+                self.refresh(select=tag)
+                self.say(u"Renamed to '{}'.".format(new))
+        self.post(job)
 
     def on_delete(self, sender, args):
         sel = self.selected()
         if sel[0] != "view":
             self.say("Select a saved view to delete.")
             return
-        v, zone = sel[1], sel[2]
-        if self.active is not None and _id_str(v.Id) == _id_str(self.active.Id):
-            self.say("Cannot delete the active view. Open another view first.")
-            return
-        if not forms.alert(u"Delete the 3D view '{}'?".format(v.Name),
+        tag, zone = sel[1], sel[2]
+        name = self._views[tag][1]
+        if not forms.alert(u"Delete the 3D view '{}'?".format(name),
                            title=TITLE, yes=True, no=True):
             return
-        name, vid = v.Name, v.Id
 
-        def work():
-            self.doc.Delete(vid)
-        ok, _ = self._run("Delete View", work)
-        if ok:
-            if zone:
-                self._store_zones(self._saved_zones() + [zone])  # keep the empty zone
-            self.refresh(select=u"zone|" + zone)
-            self.say(u"Deleted '{}'.".format(name))
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            v = self._view_of(tag)
+            if v is None:
+                self.refresh()
+                return
+            if self.active is not None and _id_str(v.Id) == _id_str(self.active.Id):
+                self.say("Cannot delete the active view. Open another view first.")
+                return
+            vid, uid = v.Id, v.UniqueId
+
+            def work():
+                self.doc.Delete(vid)
+            ok, _ = self._run("Delete View", work)
+            if ok:
+                self._remove_thumb(uid)
+                if zone:
+                    self._store_zones(self._saved_zones() + [zone])  # keep the empty zone
+                self.refresh(select=u"zone|" + zone)
+                self.show_thumb(None)
+                self.say(u"Deleted '{}'.".format(name))
+        self.post(job)
 
 
 def run():
+    global _WINDOW
     doc = revit.doc
     if doc is None or doc.IsFamilyDocument:
         forms.alert("Open a project first.", title=TITLE)
         return
-    win = SBManager()
-    win.ShowDialog()
-    if win.open_view is not None:
+    if _WINDOW is not None:
         try:
-            revit.uidoc.ActiveView = win.open_view
+            _WINDOW.Activate()
+            return
         except Exception:
-            try:
-                revit.uidoc.RequestViewChange(win.open_view)
-            except Exception as ex:
-                forms.alert(u"Could not open the view:\n{}".format(ex), title=TITLE)
+            _WINDOW = None
+    handler = _JobHandler()
+    event = ExternalEvent.Create(handler)   # must be created in API context
+    _WINDOW = SBManager(HOST_APP.uiapp, handler, event)
+    _WINDOW.show(modal=False)

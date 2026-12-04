@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.112
+**Version:** 1.113
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -35,7 +35,7 @@ spot elevations and viewports in Revit.
 |---|---|---|
 | View | Crop | Fit the crop region of the active view around the selected elements (5 mm paper margin) |
 | View | Uncrop | Restore the crop state the view had before Crop (or turn the crop off) |
-| View | SB Manager | Save the active section box as a 3D view in a zone (Project Browser: folder > "3D view draft" > zone); apply / open / update / rename / delete saved boxes |
+| View | SB Manager | Save the active section box as a 3D view in a zone (Project Browser: folder > "3D view draft" > zone); apply / open / update / rename / delete saved boxes. Modeless window with thumbnails |
 | View | Quick Arrange | Select view(s) on a sheet: grids / levels switch to 2D and their ends are set a given distance (mm on paper) outside the crop region |
 
 Select elements first and click a command, or click a command, pick elements and press **Finish**.
@@ -72,6 +72,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.113** – SB Manager: modeless window (keep modeling while it is open), thumbnail preview, current view follows the active view.
 * **1.112** – New SB Manager (section box manager by zone).
 * **1.111** – Fix Crop error 'Parameter does not exist in config file' on the first Crop of a view.
 * **1.110** – New View panel: Crop, Uncrop, Quick Arrange (grids / levels to 2D around the crop region).

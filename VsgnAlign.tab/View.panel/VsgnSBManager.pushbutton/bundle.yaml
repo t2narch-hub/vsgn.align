@@ -6,4 +6,5 @@ tooltip: |
   level 1 = chosen folder, level 2 = "3D view draft", level 3 = zone.
   Apply a saved box to the current 3D view, open it, update it from the
   current section box, rename or delete it.
+  The window stays open while you work in Revit; each saved view has a thumbnail.
 author: Tu Thanh Nhan
