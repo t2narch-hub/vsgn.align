@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.113
+**Version:** 1.114
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -72,6 +72,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.114** – SB Manager: thumbnail cropped around the section box (+10%), larger image; 'resources not up to date' dialog auto-continued during thumbnail export; Move View to Zone button and drag & drop.
 * **1.113** – SB Manager: modeless window (keep modeling while it is open), thumbnail preview, current view follows the active view.
 * **1.112** – New SB Manager (section box manager by zone).
 * **1.111** – Fix Crop error 'Parameter does not exist in config file' on the first Crop of a view.

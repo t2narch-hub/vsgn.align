@@ -24,17 +24,23 @@ import tempfile
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, View, View3D, ViewDuplicateOption, Transaction,
-    StorageType, ElementId, ImageExportOptions, ExportRange, ZoomFitType,
+    TransactionGroup, BoundingBoxXYZ, XYZ, StorageType, ElementId, ImageExportOptions, ExportRange, ZoomFitType,
     FitDirectionType, ImageFileType, ImageResolution,
 )
-from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
+from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent, TaskDialogResult
+from Autodesk.Revit.UI.Events import TaskDialogShowingEventArgs
 
 from pyrevit import HOST_APP, revit, forms, script
 
 from System import Uri, UriKind
 from System.Collections.Generic import List
-from System.Windows import FontWeights
+from System.Windows import (FontWeights, DragDrop, DragDropEffects, DataFormats,
+                            SystemParameters, FrameworkContentElement)
 from System.Windows.Controls import TreeViewItem
+from System.Windows.Input import MouseButtonState
+from System.Windows.Media import Visual, VisualTreeHelper
+
+NO_DROP = getattr(DragDropEffects, "None")   # 'None' is a keyword in Python 3
 from System.Windows.Media.Imaging import BitmapImage, BitmapCacheOption, BitmapCreateOptions
 
 __author__ = "Tu Thanh Nhan"
@@ -44,7 +50,9 @@ CONFIG_SECTION = "VsgnAlign"
 DEFAULT_GROUP = "3D view draft"
 NO_ZONE = "(No zone)"
 KEYWORDS = ("view folder", "view group", "view type")   # name fallbacks per level
-THUMB_PX = 360
+THUMB_PX = 640
+THUMB_MARGIN = 0.10       # thumbnail = section box + 10% on each side
+DRAG_PREFIX = u"vsgnsb|"
 
 _WINDOW = None   # the single open SB Manager window
 
@@ -168,10 +176,74 @@ def _thumb_path(doc_uid, view_uid):
     return os.path.join(_thumb_dir(doc_uid), _safe(view_uid) + ".png")
 
 
-def _make_thumb(doc, view, doc_uid):
-    """Export a small PNG of the view (API context only). Returns the path or None."""
-    tmp = tempfile.mkdtemp(prefix="vsgnsb_")
+def _crop_to_section_box(view):
+    """Crop the view to its section box (+ margin), seen from the view direction.
+    Must run inside a transaction. Returns False when not possible."""
+    if not isinstance(view, View3D) or not view.IsSectionBoxActive:
+        return False
     try:
+        if view.IsPerspective:
+            return False
+    except Exception:
+        pass
+    sb = view.GetSectionBox()
+    crop = view.CropBox
+    to_local = crop.Transform.Inverse
+    xs, ys = [], []
+    for x in (sb.Min.X, sb.Max.X):
+        for y in (sb.Min.Y, sb.Max.Y):
+            for z in (sb.Min.Z, sb.Max.Z):
+                q = to_local.OfPoint(sb.Transform.OfPoint(XYZ(x, y, z)))
+                xs.append(q.X)
+                ys.append(q.Y)
+    w = max(xs) - min(xs)
+    h = max(ys) - min(ys)
+    m = THUMB_MARGIN * max(w, h)
+    nb = BoundingBoxXYZ()
+    nb.Transform = crop.Transform
+    nb.Min = XYZ(min(xs) - m, min(ys) - m, crop.Min.Z)
+    nb.Max = XYZ(max(xs) + m, max(ys) + m, crop.Max.Z)
+    view.CropBoxActive = True
+    view.CropBoxVisible = False
+    view.CropBox = nb
+    return True
+
+
+def _on_dialog(sender, args):
+    """While a thumbnail is exported: answer 'Continue' on the
+    'resources are not up to date' (keynote / assembly code) dialog."""
+    try:
+        if not isinstance(args, TaskDialogShowingEventArgs):
+            return
+        text = (args.Message or "").lower() + " " + (args.DialogId or "").lower()
+        if "not up to date" in text or "resource" in text:
+            args.OverrideResult(int(TaskDialogResult.CommandLink1))   # Continue
+    except Exception:
+        pass
+
+
+def _make_thumb(uiapp, doc, view, doc_uid):
+    """Export a PNG of the view cropped around its section box (API context only).
+    The temporary crop is rolled back, nothing changes in the model."""
+    tmp = tempfile.mkdtemp(prefix="vsgnsb_")
+    group = TransactionGroup(doc, "Vsgn-Align - Thumbnail")
+    hooked = False
+    try:
+        try:
+            uiapp.DialogBoxShowing += _on_dialog
+            hooked = True
+        except Exception:
+            pass
+        group.Start()
+        t = Transaction(doc, "Vsgn-Align - Thumbnail crop")
+        t.Start()
+        try:
+            _crop_to_section_box(view)
+            t.Commit()
+        except Exception:
+            if t.HasStarted() and not t.HasEnded():
+                t.RollBack()
+
         opt = ImageExportOptions()
         opt.ExportRange = ExportRange.SetOfViews
         ids = List[ElementId]()
@@ -183,7 +255,7 @@ def _make_thumb(doc, view, doc_uid):
         opt.PixelSize = THUMB_PX
         opt.HLRandWFViewsFileType = ImageFileType.PNG
         opt.ShadowViewsFileType = ImageFileType.PNG
-        opt.ImageResolution = ImageResolution.DPI_72
+        opt.ImageResolution = ImageResolution.DPI_150
         doc.ExportImage(opt)
         pngs = [f for f in os.listdir(tmp) if f.lower().endswith(".png")]
         if not pngs:
@@ -196,7 +268,30 @@ def _make_thumb(doc, view, doc_uid):
     except Exception:
         return None
     finally:
+        try:
+            if group.HasStarted() and not group.HasEnded():
+                group.RollBack()     # undo the temporary crop
+        except Exception:
+            pass
+        if hooked:
+            try:
+                uiapp.DialogBoxShowing -= _on_dialog
+            except Exception:
+                pass
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _item_from(src):
+    """TreeViewItem that contains a WPF element (for mouse / drag events)."""
+    obj = src
+    while obj is not None and not isinstance(obj, TreeViewItem):
+        if isinstance(obj, Visual):
+            obj = VisualTreeHelper.GetParent(obj)
+        elif isinstance(obj, FrameworkContentElement):
+            obj = obj.Parent
+        else:
+            return None
+    return obj
 
 
 def _bitmap(path):
@@ -309,7 +404,7 @@ XAML = u"""
         <ColumnDefinition Width="8"/>
         <ColumnDefinition Width="300"/>
       </Grid.ColumnDefinitions>
-      <TreeView Grid.Column="0" x:Name="tree"/>
+      <TreeView Grid.Column="0" x:Name="tree" AllowDrop="True"/>
       <Border Grid.Column="2" BorderBrush="#FFB0B0B0" BorderThickness="1" Background="White">
         <Grid>
           <Grid.RowDefinitions>
@@ -335,10 +430,11 @@ XAML = u"""
     </Grid>
 
     <GroupBox Grid.Row="5" Header="Zone" Margin="0,2">
-      <UniformGrid Columns="3">
+      <UniformGrid Columns="4">
         <Button x:Name="btn_zone_new" Content="New Zone"/>
         <Button x:Name="btn_zone_rename" Content="Rename Zone"/>
         <Button x:Name="btn_zone_delete" Content="Delete Zone"/>
+        <Button x:Name="btn_move" Content="Move View to Zone..."/>
       </UniformGrid>
     </GroupBox>
 
@@ -385,7 +481,7 @@ class SBManager(forms.WPFWindow):
                 ("btn_apply", self.on_apply), ("btn_open", self.on_open),
                 ("btn_update", self.on_update), ("btn_rename", self.on_rename),
                 ("btn_delete", self.on_delete), ("btn_refresh", self.on_refresh),
-                ("btn_thumb", self.on_thumb)):
+                ("btn_thumb", self.on_thumb), ("btn_move", self.on_move)):
             self.c(name).Click += handler_fn
         for name in ("cb_p1", "cb_p2", "cb_p3"):
             self.c(name).SelectionChanged += self.on_params_changed
@@ -394,6 +490,12 @@ class SBManager(forms.WPFWindow):
         self.c("tb_group").LostFocus += self.on_folder_changed
         self.c("tree").SelectedItemChanged += self.on_tree_selected
         self.c("tree").MouseDoubleClick += self.on_open
+        self.c("tree").PreviewMouseLeftButtonDown += self.on_mouse_down
+        self.c("tree").PreviewMouseMove += self.on_mouse_move
+        self.c("tree").DragOver += self.on_drag_over
+        self.c("tree").Drop += self.on_drop
+        self._drag_start = None
+        self._drag_tag = None
 
         try:
             self.uiapp.ViewActivated += self.on_view_activated
@@ -611,7 +713,7 @@ class SBManager(forms.WPFWindow):
         if v is None:
             self.refresh()
             return
-        path = _make_thumb(self.doc, v, self.doc_uid)
+        path = _make_thumb(uiapp, self.doc, v, self.doc_uid)
         sel = self.selected()
         if sel[0] == "view" and sel[1] == tag:
             if path:
@@ -832,6 +934,111 @@ class SBManager(forms.WPFWindow):
         except Exception:
             pass
 
+    def _zone_names(self):
+        return [str(n.Tag)[5:] for n in self.c("tree").Items]
+
+    def move_to_zone(self, tag, zone):
+        """Set the zone parameter of a saved view (queued in API context)."""
+        name = self._views[tag][1]
+
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            p3 = self.params()[2]
+            if not p3:
+                self.say("Choose the level-3 (zone) parameter first.")
+                return
+            v = self._view_of(tag)
+            if v is None:
+                self.refresh()
+                return
+
+            def work():
+                _pset(v, p3, zone)
+            ok, _ = self._run("Move to Zone", work)
+            if ok:
+                if zone:
+                    self._store_zones(self._saved_zones() + [zone])
+                old = self._zone_of_tag(tag)
+                if old:
+                    self._store_zones(self._saved_zones() + [old])  # keep the old zone
+                self.refresh(select=tag)
+                self.say(u"Moved '{}' to {}.".format(name, zone or NO_ZONE))
+        self.post(job, "Moving...")
+
+    def on_move(self, sender, args):
+        sel = self.selected()
+        if sel[0] != "view":
+            self.say("Select a saved view first (or drag it onto a zone).")
+            return
+        tag, current = sel[1], sel[2]
+        options = [z for z in self._zone_names() if z and z != current]
+        if current:
+            options.append(NO_ZONE)
+        if not options:
+            self.say("Create another zone first (New Zone).")
+            return
+        choice = forms.CommandSwitchWindow.show(
+            options, message=u"Move '{}' to zone:".format(self._views[tag][1]))
+        if not choice:
+            return
+        self.move_to_zone(tag, "" if choice == NO_ZONE else choice)
+
+    def on_mouse_down(self, sender, args):
+        item = _item_from(args.OriginalSource)
+        if item is not None and str(item.Tag) in self._views:
+            self._drag_start = args.GetPosition(self.c("tree"))
+            self._drag_tag = str(item.Tag)
+        else:
+            self._drag_start = None
+            self._drag_tag = None
+
+    def on_mouse_move(self, sender, args):
+        if self._drag_tag is None or args.LeftButton != MouseButtonState.Pressed:
+            return
+        pos = args.GetPosition(self.c("tree"))
+        if (abs(pos.X - self._drag_start.X) < SystemParameters.MinimumHorizontalDragDistance and
+                abs(pos.Y - self._drag_start.Y) < SystemParameters.MinimumVerticalDragDistance):
+            return
+        tag, self._drag_tag = self._drag_tag, None
+        DragDrop.DoDragDrop(self.c("tree"), DRAG_PREFIX + tag, DragDropEffects.Move)
+
+    def _drop_zone(self, args):
+        """Zone under the mouse (zone row or one of its views), or None."""
+        item = _item_from(args.OriginalSource)
+        if item is None:
+            return None
+        tag = str(item.Tag)
+        if tag.startswith("zone|"):
+            return tag[5:]
+        parent = item.Parent
+        return str(parent.Tag)[5:] if isinstance(parent, TreeViewItem) else None
+
+    def _drag_data(self, args):
+        try:
+            if args.Data.GetDataPresent(DataFormats.StringFormat):
+                text = str(args.Data.GetData(DataFormats.StringFormat))
+                if text.startswith(DRAG_PREFIX):
+                    return text[len(DRAG_PREFIX):]
+        except Exception:
+            pass
+        return None
+
+    def on_drag_over(self, sender, args):
+        tag = self._drag_data(args)
+        zone = self._drop_zone(args)
+        ok = tag in self._views and zone is not None and zone != self._zone_of_tag(tag)
+        args.Effects = DragDropEffects.Move if ok else NO_DROP
+        args.Handled = True
+
+    def on_drop(self, sender, args):
+        tag = self._drag_data(args)
+        zone = self._drop_zone(args)
+        args.Handled = True
+        if tag not in self._views or zone is None or zone == self._zone_of_tag(tag):
+            return
+        self.move_to_zone(tag, zone)
+
     def on_save(self, sender, args):
         zone = self.selected_zone() or ""
         typed = (self.c("tb_name").Text or "").strip()
@@ -880,7 +1087,7 @@ class SBManager(forms.WPFWindow):
                 return
             if zone:
                 self._store_zones(self._saved_zones() + [zone])
-            _make_thumb(self.doc, nv, self.doc_uid)
+            _make_thumb(uiapp, self.doc, nv, self.doc_uid)
             self.refresh(select=u"view|" + _id_str(nv.Id))
             self.show_thumb(u"view|" + _id_str(nv.Id))
             msg = u"Saved '{}' in {}.".format(name, zone or NO_ZONE)
@@ -973,7 +1180,7 @@ class SBManager(forms.WPFWindow):
                 ok, _ = self._run("Update Section Box", work)
                 if not ok:
                     return
-            _make_thumb(self.doc, target, self.doc_uid)
+            _make_thumb(uiapp, self.doc, target, self.doc_uid)
             self.show_thumb(tag)
             self.say(u"'{}' updated{}.".format(
                 target.Name, "" if not same else " (thumbnail refreshed - it is the active view)"))
