@@ -4,7 +4,9 @@ tooltip: |
   Create a section box in a 3D view, open SB Manager and save it into a zone.
   Saved boxes are 3D views filed in the Project Browser under
   level 1 = chosen folder, level 2 = "3D view draft", level 3 = zone.
-  Apply a saved box to the current 3D view, open it, update it from the
-  current section box, rename or delete it.
+  Double-click a saved view to open it zoomed to its section box.
+  Apply a saved box to the current 3D view, duplicate it (with detailing),
+  update it from the current section box, move it to another zone,
+  rename or delete it.
   The window stays open while you work in Revit; each saved view has a thumbnail.
 author: Tu Thanh Nhan

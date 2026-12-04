@@ -281,6 +281,39 @@ def _make_thumb(uiapp, doc, view, doc_uid):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _section_box_corners(view):
+    sb = view.GetSectionBox()
+    return [sb.Transform.OfPoint(XYZ(x, y, z))
+            for x in (sb.Min.X, sb.Max.X)
+            for y in (sb.Min.Y, sb.Max.Y)
+            for z in (sb.Min.Z, sb.Max.Z)]
+
+
+def _zoom_to_section_box(uidoc, view):
+    """Zoom the open view to its section box (+ margin, same framing as the
+    thumbnail). Returns False when the view is not open yet."""
+    if not isinstance(view, View3D) or not view.IsSectionBoxActive:
+        return True   # nothing to zoom to
+    uiview = None
+    for uv in uidoc.GetOpenUIViews():
+        if _id_str(uv.ViewId) == _id_str(view.Id):
+            uiview = uv
+            break
+    if uiview is None:
+        return False
+    pts = _section_box_corners(view)
+    o = XYZ(sum(p.X for p in pts) / 8.0, sum(p.Y for p in pts) / 8.0, sum(p.Z for p in pts) / 8.0)
+    right = view.RightDirection.Normalize()
+    up = view.UpDirection.Normalize()
+    us = [p.Subtract(o).DotProduct(right) for p in pts]
+    vs = [p.Subtract(o).DotProduct(up) for p in pts]
+    m = THUMB_MARGIN * max(max(us) - min(us), max(vs) - min(vs))
+    c1 = o.Add(right.Multiply(min(us) - m)).Add(up.Multiply(min(vs) - m))
+    c2 = o.Add(right.Multiply(max(us) + m)).Add(up.Multiply(max(vs) + m))
+    uiview.ZoomAndCenterRectangle(c1, c2)
+    return True
+
+
 def _item_from(src):
     """TreeViewItem that contains a WPF element (for mouse / drag events)."""
     obj = src
@@ -442,7 +475,7 @@ XAML = u"""
       <UniformGrid Columns="3">
         <Button x:Name="btn_save" Content="Save Current SB" FontWeight="Bold"/>
         <Button x:Name="btn_apply" Content="Apply to Current View"/>
-        <Button x:Name="btn_open" Content="Open View"/>
+        <Button x:Name="btn_duplicate" Content="Duplicate (with Detailing)"/>
         <Button x:Name="btn_update" Content="Update from Current"/>
         <Button x:Name="btn_rename" Content="Rename View"/>
         <Button x:Name="btn_delete" Content="Delete View"/>
@@ -478,7 +511,7 @@ class SBManager(forms.WPFWindow):
         for name, handler_fn in (
                 ("btn_zone_new", self.on_zone_new), ("btn_zone_rename", self.on_zone_rename),
                 ("btn_zone_delete", self.on_zone_delete), ("btn_save", self.on_save),
-                ("btn_apply", self.on_apply), ("btn_open", self.on_open),
+                ("btn_apply", self.on_apply), ("btn_duplicate", self.on_duplicate),
                 ("btn_update", self.on_update), ("btn_rename", self.on_rename),
                 ("btn_delete", self.on_delete), ("btn_refresh", self.on_refresh),
                 ("btn_thumb", self.on_thumb), ("btn_move", self.on_move)):
@@ -527,6 +560,29 @@ class SBManager(forms.WPFWindow):
         self.say(message)
         self.handler.jobs.append(job)
         self.event.Raise()
+
+    def post_later(self, job):
+        """Queue a job from inside a running job; it runs at Revit's next idle,
+        e.g. after a view switch has really happened."""
+        self.handler.jobs.append(job)
+        self.event.Raise()
+
+    def zoom_when_open(self, tag, tries=4):
+        """Zoom the saved view to its section box once Revit has opened it."""
+        def job(uiapp):
+            uidoc = self._context(uiapp)
+            if uidoc is None:
+                return
+            v = self._view_of(tag)
+            if v is None:
+                return
+            try:
+                done = _zoom_to_section_box(uidoc, v)
+            except Exception:
+                done = True
+            if not done and tries > 1:
+                self.zoom_when_open(tag, tries - 1)
+        self.post_later(job)
 
     def _context(self, uiapp):
         """(uidoc, active view) when the project of this window is active, else None."""
@@ -1121,6 +1177,10 @@ class SBManager(forms.WPFWindow):
                 v.IsSectionBoxActive = True
             ok, _ = self._run("Apply Section Box", work)
             if ok:
+                try:
+                    _zoom_to_section_box(uiapp.ActiveUIDocument, v)
+                except Exception:
+                    pass
                 self.say(u"Section box of '{}' applied to '{}'.".format(stored.Name, v.Name))
         self.post(job)
 
@@ -1141,9 +1201,73 @@ class SBManager(forms.WPFWindow):
                 self.refresh()
                 self.say("The saved view no longer exists.")
                 return
-            uidoc.ActiveView = v   # ViewActivated refreshes the tree
+            if self.active is None or _id_str(self.active.Id) != _id_str(v.Id):
+                uidoc.ActiveView = v   # ViewActivated refreshes the tree
+            self.zoom_when_open(tag)
             self.say(u"Opened '{}'.".format(v.Name))
         self.post(job, "Opening...")
+
+    def on_duplicate(self, sender, args):
+        sel = self.selected()
+        if sel[0] != "view":
+            self.say("Select a saved view to duplicate.")
+            return
+        tag = sel[1]
+        src_name = self._views[tag][1]
+        typed = (self.c("tb_name").Text or "").strip()
+        if typed == src_name:
+            typed = ""
+
+        def job(uiapp):
+            if self._context(uiapp) is None:
+                return
+            src = self._view_of(tag)
+            if src is None:
+                self.refresh()
+                return
+            try:
+                if not src.CanViewBeDuplicated(ViewDuplicateOption.WithDetailing):
+                    self.say("This view cannot be duplicated with detailing.")
+                    return
+            except Exception:
+                pass
+            p1, p2, p3 = self.params()
+            values = [(pn, _pval(src, pn)) for pn in (p1, p2, p3) if pn]
+            names = self._names()
+            if typed:
+                name = self._unique(typed)
+            else:
+                k = 1
+                while u"{} Copy {}".format(src.Name, k) in names:
+                    k += 1
+                name = u"{} Copy {}".format(src.Name, k)
+
+            def work():
+                nv = self.doc.GetElement(src.Duplicate(ViewDuplicateOption.WithDetailing))
+                nv.Name = name
+                for pname, value in values:
+                    try:
+                        if value is not None:
+                            _pset(nv, pname, value)
+                    except Exception:
+                        pass
+                nv.SetSectionBox(src.GetSectionBox())
+                nv.IsSectionBoxActive = src.IsSectionBoxActive
+                return nv
+            ok, nv = self._run("Duplicate View", work)
+            if not ok:
+                return
+            try:   # same section box -> reuse the thumbnail
+                old = _thumb_path(self.doc_uid, src.UniqueId)
+                if os.path.exists(old):
+                    shutil.copyfile(old, _thumb_path(self.doc_uid, nv.UniqueId))
+            except Exception:
+                pass
+            new_tag = u"view|" + _id_str(nv.Id)
+            self.refresh(select=new_tag)
+            self.show_thumb(new_tag)
+            self.say(u"Duplicated '{}' as '{}' (with detailing).".format(src.Name, name))
+        self.post(job, "Duplicating...")
 
     def on_update(self, sender, args):
         sel = self.selected()
@@ -1226,30 +1350,58 @@ class SBManager(forms.WPFWindow):
         if not forms.alert(u"Delete the 3D view '{}'?".format(name),
                            title=TITLE, yes=True, no=True):
             return
+        self.post(lambda uiapp: self._job_delete(uiapp, tag, zone, name, True), "Deleting...")
 
-        def job(uiapp):
-            if self._context(uiapp) is None:
-                return
-            v = self._view_of(tag)
-            if v is None:
-                self.refresh()
-                return
-            if self.active is not None and _id_str(v.Id) == _id_str(self.active.Id):
+    def _fallback_view(self, uidoc, exclude_id):
+        """Another view to activate before deleting the active one:
+        another open view first, then another saved view, then any 3D view."""
+        ex = _id_str(exclude_id)
+        for uv in uidoc.GetOpenUIViews():
+            if _id_str(uv.ViewId) != ex:
+                v = self.doc.GetElement(uv.ViewId)
+                if v is not None:
+                    return v
+        for t in self._views:
+            if t != u"view|" + ex:
+                v = self._view_of(t)
+                if v is not None:
+                    return v
+        for v in FilteredElementCollector(self.doc).OfClass(View3D).ToElements():
+            if not v.IsTemplate and _id_str(v.Id) != ex:
+                return v
+        return None
+
+    def _job_delete(self, uiapp, tag, zone, name, may_switch):
+        uidoc = self._context(uiapp)
+        if uidoc is None:
+            return
+        v = self._view_of(tag)
+        if v is None:
+            self.refresh()
+            self.say(u"'{}' no longer exists.".format(name))
+            return
+        if self.active is not None and _id_str(v.Id) == _id_str(self.active.Id):
+            # Revit cannot delete the active view: switch away, then delete next idle
+            other = self._fallback_view(uidoc, v.Id) if may_switch else None
+            if other is None:
                 self.say("Cannot delete the active view. Open another view first.")
                 return
-            vid, uid = v.Id, v.UniqueId
+            uidoc.ActiveView = other
+            self.say(u"Switching to '{}' before deleting...".format(other.Name))
+            self.post_later(lambda ua: self._job_delete(ua, tag, zone, name, False))
+            return
+        vid, uid = v.Id, v.UniqueId
 
-            def work():
-                self.doc.Delete(vid)
-            ok, _ = self._run("Delete View", work)
-            if ok:
-                self._remove_thumb(uid)
-                if zone:
-                    self._store_zones(self._saved_zones() + [zone])  # keep the empty zone
-                self.refresh(select=u"zone|" + zone)
-                self.show_thumb(None)
-                self.say(u"Deleted '{}'.".format(name))
-        self.post(job)
+        def work():
+            self.doc.Delete(vid)
+        ok, _ = self._run("Delete View", work)
+        if ok:
+            self._remove_thumb(uid)
+            if zone:
+                self._store_zones(self._saved_zones() + [zone])  # keep the empty zone
+            self.refresh(select=u"zone|" + zone)
+            self.show_thumb(None)
+            self.say(u"Deleted '{}'.".format(name))
 
 
 def run():
