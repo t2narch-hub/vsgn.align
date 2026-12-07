@@ -594,9 +594,30 @@ class SBManager(forms.WPFWindow):
         return uidoc
 
     # ------------------------------------------------------------- settings
+    def _reference_view(self):
+        """3D view used to read the view parameters and the browser organization.
+        The active view when it is a 3D view, otherwise (sheet, schedule, plan...)
+        a 3D view that already has the saved level-1 parameter, else any 3D view."""
+        if isinstance(self.active, View3D) and not self.active.IsTemplate:
+            return self.active
+        views = [v for v in FilteredElementCollector(self.doc).OfClass(View3D).ToElements()
+                 if not v.IsTemplate]
+        saved = _cfg_get(self.cfg, "sb_p1", "")
+        folder = _cfg_get(self.cfg, "sb_folder", "")
+        if saved:
+            for v in views:          # best: a view already filed in the saved folder
+                if folder and _pval(v, saved) == folder:
+                    return v
+            for v in views:
+                if v.LookupParameter(saved) is not None:
+                    return v
+        return views[0] if views else self.active
+
     def _init_params(self):
-        names = _string_params(self.active) if self.active is not None else []
-        detected = _browser_params(self.doc, self.active) if self.active is not None else []
+        self.ref_view = self._reference_view()
+        ref = self.ref_view
+        names = _string_params(ref) if ref is not None else []
+        detected = _browser_params(self.doc, ref) if ref is not None else []
         for level, cname in enumerate(("cb_p1", "cb_p2", "cb_p3")):
             cb = self.c(cname)
             for n in names:
@@ -624,8 +645,13 @@ class SBManager(forms.WPFWindow):
         cb = self.c("cb_folder")
         for val in sorted(values, key=_natural):
             cb.Items.Add(val)
-        current = _pval(self.active, p1) if (p1 and self.active is not None) else ""
-        cb.Text = current or _cfg_get(self.cfg, "sb_folder", "") or ""
+        current = ""
+        if p1 and isinstance(self.active, View3D):
+            current = _pval(self.active, p1) or ""
+        saved = _cfg_get(self.cfg, "sb_folder", "") or ""
+        if not current and not saved and p1 and self.ref_view is not None:
+            saved = _pval(self.ref_view, p1) or ""
+        cb.Text = current or saved
 
     # ---------------------------------------------------------- zone storage
     def _zone_key(self):
