@@ -16,6 +16,7 @@ A small thumbnail of each saved view is cached in %APPDATA%\\pyRevit\\VsgnAlign.
 Compatible with Revit 2017 - 2026 (IronPython 2.7 and CPython 3 engines).
 """
 
+import hashlib
 import json
 import os
 import re
@@ -155,10 +156,29 @@ def _safe(text):
 
 
 def _doc_uid(doc):
+    """Key that is unique per Revit FILE (not per project): files made from the
+    same template / split from the same model share ProjectInformation.UniqueId.
+      cloud model (ACC / BIM 360 / Forma) -> model GUID
+      workshared                         -> central model path
+      other                              -> file path, else title"""
+    key = None
     try:
-        return doc.ProjectInformation.UniqueId
+        if doc.IsModelInCloud:
+            key = "cloud:" + str(doc.GetCloudModelPath().GetModelGUID())
     except Exception:
-        return doc.Title
+        key = None
+    if key is None:
+        try:
+            if doc.IsWorkshared:
+                from Autodesk.Revit.DB import ModelPathUtils
+                mp = doc.GetWorksharingCentralModelPath()
+                if mp is not None:
+                    key = "central:" + ModelPathUtils.ConvertModelPathToUserVisiblePath(mp).lower()
+        except Exception:
+            key = None
+    if key is None:
+        key = "file:" + (doc.PathName or doc.Title or "untitled").lower()
+    return hashlib.md5(key.encode("utf-8")).hexdigest()[:16]
 
 
 # --------------------------------------------------------------------------
