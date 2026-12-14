@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.117
+**Version:** 1.118
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -72,6 +72,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.118** – SB Manager: thumbnails are no longer re-created when a view is selected; only Save, Update and Refresh Thumbnail create them. Thumbnails from older versions are reused.
 * **1.117** – SB Manager: empty zones and thumbnails are kept per Revit file (cloud model GUID / central path / file path) instead of per project.
 * **1.116** – SB Manager: works when opened from a sheet or any non-3D view (parameters read from a 3D view).
 * **1.115** – SB Manager: double-click opens the view zoomed to its section box; Delete works on the active view (switches away first); Open View button replaced by Duplicate (with Detailing).

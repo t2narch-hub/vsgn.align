@@ -196,6 +196,23 @@ def _thumb_path(doc_uid, view_uid):
     return os.path.join(_thumb_dir(doc_uid), _safe(view_uid) + ".png")
 
 
+def _recover_thumb(doc_uid, view_uid):
+    """Look for a thumbnail of this view saved by an older version (other cache
+    folder) and copy it into the current folder. Returns the path or None."""
+    target = _thumb_path(doc_uid, view_uid)
+    root = os.path.dirname(_thumb_dir(doc_uid))
+    name = _safe(view_uid) + ".png"
+    try:
+        for folder in os.listdir(root):
+            old = os.path.join(root, folder, name)
+            if old != target and os.path.isfile(old):
+                shutil.copyfile(old, target)
+                return target
+    except Exception:
+        pass
+    return None
+
+
 def _crop_to_section_box(view):
     """Crop the view to its section box (+ margin), seen from the view direction.
     Must run inside a transaction. Returns False when not possible."""
@@ -797,16 +814,19 @@ class SBManager(forms.WPFWindow):
             lbl.Text = "Select a saved view"
             return
         path = _thumb_path(self.doc_uid, info[2])
-        if os.path.exists(path):
+        if not os.path.exists(path):
+            path = _recover_thumb(self.doc_uid, info[2])
+        if path:
             try:
                 img.Source = _bitmap(path)
                 lbl.Text = ""
                 return
             except Exception:
                 pass
+        # No automatic export: thumbnails are only (re)created on Save /
+        # Update / Refresh Thumbnail, so browsing the list stays instant.
         img.Source = None
-        lbl.Text = "Creating thumbnail..."
-        self.post(lambda uiapp: self._job_thumb(uiapp, tag), "Creating thumbnail...")
+        lbl.Text = "No thumbnail yet\nClick Refresh Thumbnail to create it"
 
     def _job_thumb(self, uiapp, tag):
         if self._context(uiapp) is None:
