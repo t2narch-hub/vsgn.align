@@ -351,6 +351,102 @@ def _zoom_to_section_box(uidoc, view):
     return True
 
 
+# --------------------------------------------------------------------------
+# Saved state (section box + orientation) stored IN the view (Extensible
+# Storage). It travels with the Revit file and is the same for the whole team.
+# --------------------------------------------------------------------------
+SNAP_GUID = "6f1d2a4e-9b7c-4c1e-8a35-5e2b7c9d1a47"
+SNAP_FIELD = "State"
+
+
+def _snap_schema(create=True):
+    from System import Guid, Type
+    from Autodesk.Revit.DB.ExtensibleStorage import Schema, SchemaBuilder, AccessLevel
+    guid = Guid(SNAP_GUID)
+    sc = Schema.Lookup(guid)
+    if sc is not None or not create:
+        return sc
+    b = SchemaBuilder(guid)
+    b.SetSchemaName("VsgnAlignSectionBox")
+    b.SetReadAccessLevel(AccessLevel.Public)
+    b.SetWriteAccessLevel(AccessLevel.Public)
+    b.AddSimpleField(SNAP_FIELD, Type.GetType("System.String"))
+    return b.Finish()
+
+
+def _xl(p):
+    return [p.X, p.Y, p.Z]
+
+
+def _lx(a):
+    return XYZ(a[0], a[1], a[2])
+
+
+def _view_state(view):
+    t = view.GetSectionBox().Transform
+    sb = view.GetSectionBox()
+    o = view.GetOrientation()
+    return {"o": _xl(t.Origin), "bx": _xl(t.BasisX), "by": _xl(t.BasisY), "bz": _xl(t.BasisZ),
+            "min": _xl(sb.Min), "max": _xl(sb.Max),
+            "eye": _xl(o.EyePosition), "up": _xl(o.UpDirection), "fwd": _xl(o.ForwardDirection)}
+
+
+def _write_snapshot(view):
+    """Store the current section box + orientation in the view (needs a transaction)."""
+    from System import String
+    from Autodesk.Revit.DB.ExtensibleStorage import Entity
+    ent = Entity(_snap_schema())
+    ent.Set[String](SNAP_FIELD, json.dumps(_view_state(view)))
+    view.SetEntity(ent)
+
+
+def _read_snapshot(view):
+    try:
+        from System import String
+        sc = _snap_schema(create=False)
+        if sc is None:
+            return None
+        ent = view.GetEntity(sc)
+        if ent is None or not ent.IsValid():
+            return None
+        raw = ent.Get[String](SNAP_FIELD)
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _same_state(a, b, tol=1e-6):
+    try:
+        for key in ("o", "bx", "by", "bz", "min", "max", "eye", "up", "fwd"):
+            for x, y in zip(a[key], b[key]):
+                if abs(x - y) > tol:
+                    return False
+        return True
+    except Exception:
+        return False
+
+
+def _apply_state(view, st):
+    """Put the saved section box + orientation back (needs a transaction)."""
+    from Autodesk.Revit.DB import Transform, ViewOrientation3D
+    t = Transform.Identity
+    t.Origin = _lx(st["o"])
+    t.BasisX = _lx(st["bx"])
+    t.BasisY = _lx(st["by"])
+    t.BasisZ = _lx(st["bz"])
+    box = BoundingBoxXYZ()
+    box.Transform = t
+    box.Min = _lx(st["min"])
+    box.Max = _lx(st["max"])
+    view.SetSectionBox(box)
+    view.IsSectionBoxActive = True
+    try:
+        if not view.IsLocked:
+            view.SetOrientation(ViewOrientation3D(_lx(st["eye"]), _lx(st["up"]), _lx(st["fwd"])))
+    except Exception:
+        pass
+
+
 def _item_from(src):
     """TreeViewItem that contains a WPF element (for mouse / drag events)."""
     obj = src
@@ -567,6 +663,7 @@ class SBManager(forms.WPFWindow):
         self._drag_start = None
         self._drag_tag = None
 
+        self._open_ids = self._open_view_ids()
         try:
             self.uiapp.ViewActivated += self.on_view_activated
         except Exception:
@@ -891,11 +988,51 @@ class SBManager(forms.WPFWindow):
         return v
 
     # ------------------------------------------------------- Revit events
+    def _open_view_ids(self):
+        try:
+            uidoc = self.uiapp.ActiveUIDocument
+            if uidoc is None or not uidoc.Document.Equals(self.doc):
+                return set()
+            return set(_id_str(uv.ViewId) for uv in uidoc.GetOpenUIViews())
+        except Exception:
+            return set()
+
+    def _restore_saved(self, view):
+        """Put a saved view back to its stored state (API context, own transaction).
+        Returns True when something was restored."""
+        st = _read_snapshot(view)
+        if st is None:
+            return False
+        try:
+            if _same_state(st, _view_state(view)):
+                return False
+        except Exception:
+            pass
+        ok, _ = self._run("Restore Saved Section Box", lambda: _apply_state(view, st))
+        return ok
+
+    def _job_restore(self, uiapp, view_id):
+        if self._context(uiapp) is None:
+            return
+        v = self.doc.GetElement(view_id)
+        if isinstance(v, View3D) and self._restore_saved(v):
+            self.say(u"'{}' re-opened: section box restored to its saved state.".format(v.Name))
+
     def on_view_activated(self, sender, args):
         try:
-            if args.Document is not None and args.Document.Equals(self.doc):
-                self.active = args.CurrentActiveView
-                self.refresh()
+            if args.Document is None or not args.Document.Equals(self.doc):
+                return
+            self.active = args.CurrentActiveView
+            was_open = self._open_ids
+            self._open_ids = self._open_view_ids()
+            cur = self.active
+            if (isinstance(cur, View3D) and not cur.IsTemplate
+                    and _id_str(cur.Id) not in was_open):
+                # The view was just (re)opened, not only switched to: un-saved
+                # section box changes from last time are dropped.
+                vid = cur.Id
+                self.post_later(lambda ua: self._job_restore(ua, vid))
+            self.refresh()
         except Exception:
             pass
 
@@ -1203,6 +1340,7 @@ class SBManager(forms.WPFWindow):
                         warnings.append(str(ex))
                 nv.SetSectionBox(src.GetSectionBox())
                 nv.IsSectionBoxActive = True
+                _write_snapshot(nv)
                 return nv
             ok, nv = self._run("Save Section Box", work)
             if not ok:
@@ -1267,6 +1405,7 @@ class SBManager(forms.WPFWindow):
                 self.refresh()
                 self.say("The saved view no longer exists.")
                 return
+            self._restore_saved(v)     # back to the state saved in SB Manager
             if self.active is None or _id_str(self.active.Id) != _id_str(v.Id):
                 uidoc.ActiveView = v   # ViewActivated refreshes the tree
             self.zoom_when_open(tag)
@@ -1319,6 +1458,10 @@ class SBManager(forms.WPFWindow):
                         pass
                 nv.SetSectionBox(src.GetSectionBox())
                 nv.IsSectionBoxActive = src.IsSectionBoxActive
+                try:
+                    _write_snapshot(nv)
+                except Exception:
+                    pass
                 return nv
             ok, nv = self._run("Duplicate View", work)
             if not ok:
@@ -1342,8 +1485,8 @@ class SBManager(forms.WPFWindow):
             return
         tag = sel[1]
         name = self._views[tag][1]
-        if not forms.alert(u"Replace the section box of '{}' with the section box of the "
-                           u"active 3D view?".format(name), title=TITLE, yes=True, no=True):
+        if not forms.alert(u"Save the section box of the active 3D view as the new saved "
+                           u"state of '{}'?".format(name), title=TITLE, yes=True, no=True):
             return
 
         def job(uiapp):
@@ -1358,8 +1501,9 @@ class SBManager(forms.WPFWindow):
                 self.say("The saved view no longer exists.")
                 return
             same = _id_str(target.Id) == _id_str(src.Id)
-            if not same:
-                def work():
+
+            def work():
+                if not same:
                     target.SetSectionBox(src.GetSectionBox())
                     target.IsSectionBoxActive = True
                     try:
@@ -1367,13 +1511,14 @@ class SBManager(forms.WPFWindow):
                             target.SetOrientation(src.GetOrientation())
                     except Exception:
                         pass
-                ok, _ = self._run("Update Section Box", work)
-                if not ok:
-                    return
+                _write_snapshot(target)   # this is now the saved state
+            ok, _ = self._run("Update Section Box", work)
+            if not ok:
+                return
             _make_thumb(uiapp, self.doc, target, self.doc_uid)
             self.show_thumb(tag)
-            self.say(u"'{}' updated{}.".format(
-                target.Name, "" if not same else " (thumbnail refreshed - it is the active view)"))
+            self.say(u"'{}' updated - its current section box is now the saved state."
+                     .format(target.Name))
         self.post(job, "Updating...")
 
     def on_rename(self, sender, args):
