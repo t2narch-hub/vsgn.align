@@ -381,26 +381,59 @@ def dim_edges(doc, view, segs, dim_type=None, ref_segs=None):
     return made, failed
 
 
+def _grid_curve_in_view(g, view):
+    """The grid as it is drawn in this view (2D extents, scope box applied),
+    falling back to the model curve."""
+    try:
+        from Autodesk.Revit.DB import DatumExtentType
+        curves = g.GetCurvesInView(DatumExtentType.ViewSpecific, view)
+        if curves is not None and curves.Count == 1:
+            return curves[0]
+    except Exception:
+        pass
+    try:
+        return g.Curve
+    except Exception:
+        return None
+
+
 def _grids_in_view(doc, view):
+    """[(grid, direction, point, (smin, smax) visible extent along direction)]"""
     out = []
     for g in FilteredElementCollector(doc, view.Id).OfClass(Grid).ToElements():
-        try:
-            c = g.Curve
-        except Exception:
-            continue
+        c = _grid_curve_in_view(g, view)
         if not isinstance(c, Line):
             continue  # arc / multi-segment grid
         d = _norm(_v2(c.Direction))
-        if d is not None:
-            out.append((g, d, _v2(c.GetEndPoint(0))))
+        if d is None:
+            continue
+        a, b = _v2(c.GetEndPoint(0)), _v2(c.GetEndPoint(1))
+        sa, sb = _dot(a, d), _dot(b, d)
+        out.append((g, d, a, (min(sa, sb), max(sa, sb))))
     return out
+
+
+def _nearest_grid(p, lines, n, gdir):
+    """Nearest grid to corner p among grids of one direction.
+    Grids whose visible part runs past the corner come first (a grid drawn only
+    in another zone is skipped); otherwise the grid whose end is nearest."""
+    pos, along = _dot(p, n), _dot(p, gdir)
+    covering = [gl for gl in lines if gl[2][0] - POS_TOL <= along <= gl[2][1] + POS_TOL]
+    if covering:
+        return min(covering, key=lambda gl: abs(pos - gl[1]))
+
+    def gap(gl):
+        lo, hi = gl[2]
+        outside = lo - along if along < lo else along - hi
+        return math.hypot(pos - gl[1], outside)
+    return min(lines, key=gap)
 
 
 def _main_directions(grids):
     """The 2 main grid directions: the one with the most grids, then among the
     others the one with the most grids (ties: the most perpendicular)."""
     groups = []
-    for _, d, _ in grids:
+    for _, d, _, _ in grids:
         for gr in groups:
             if _parallel(gr[0], d):
                 gr[1] += 1
@@ -463,10 +496,11 @@ def dim_grids(doc, view, segs, dim_type=None):
     done = set()   # (grid, position) already dimensioned
     for gdir in _main_directions(grids):
         n = _perp(gdir)
-        lines = [(g, _dot(p0, n)) for g, d, p0 in grids if _parallel(d, gdir)]
+        lines = [(g, _dot(p0, n), (lo, hi) if _same_dir(d, gdir) else (-hi, -lo))
+                 for g, d, p0, (lo, hi) in grids if _parallel(d, gdir)]
         for p, segs_here in corners:
             pos = _dot(p, n)
-            grid, gpos = min(lines, key=lambda gl: abs(pos - gl[1]))
+            grid, gpos, _ = _nearest_grid(p, lines, n, gdir)
             if abs(pos - gpos) < POS_TOL:
                 continue          # the corner is on the grid
             ref = _corner_reference(p, segs_here, n)
