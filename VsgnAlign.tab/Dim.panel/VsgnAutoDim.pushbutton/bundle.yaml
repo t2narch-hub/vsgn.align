@@ -1,12 +1,12 @@
 title: "Auto\nDim"
 tooltip: |
   Select walls / floors / roofs / ceilings / foundations in a plan view, then click
-  Auto Dim and choose the dimension type:
-  - the length of every outer edge (one side per wall: the outside; wall-end
-    thickness and faces into a courtyard are not dimensioned),
-  - every outer corner -> the nearest grid of each of the 2 main grid
-    directions, outside the corner.
-  Layers follow the type's Dimension Line Snap Distance (edge dims 1x, grid dims 2x).
-  Select all walls of a planter together so the outside is found correctly.
-  One Undo step.
+  Auto Dim and choose the (linear) dimension type. On every side of the outline:
+  - row I : one dimension string through every outer corner of that side and
+    the grids between them,
+  - row II: the 2 outermost corners + the grids between them
+    (or the nearest grid when none is between).
+  Angled edges keep their own length dimension. Rows follow the type's
+  Dimension Line Snap Distance (1x / 2x). Inside faces are not dimensioned.
+  Select all walls of a planter together. One Undo step.
 author: Tu Thanh Nhan
