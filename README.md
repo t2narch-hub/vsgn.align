@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.120
+**Version:** 1.121
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -40,7 +40,7 @@ spot elevations and viewports in Revit.
 
 | Panel | Command | Description |
 |---|---|---|
-| Dim | Auto Dim | In a plan view: dimension every outer edge of the selected walls / floors / foundations (walls: exterior face) and the distance from the nearest grid of each direction parallel to an edge (skewed grids too) |
+| Dim | Auto Dim | In a plan view, after choosing the dimension type: dimension every edge of the outer outline of the selection, and a string from the nearest grid through every corner for each grid direction parallel to an edge (skewed grids too) |
 
 Select elements first and click a command, or click a command, pick elements and press **Finish**.
 
@@ -76,6 +76,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.121** – Auto Dim: only the outer outline of the whole selection is dimensioned; grid dims are strings through every corner; dimension type chosen before dimensioning.
 * **1.120** – New Dim panel: Auto Dim (outer edge lengths + nearest grid in every parallel direction).
 * **1.119** – SB Manager: the saved state (section box + orientation) is stored in each saved view; when a saved view is re-opened, changes that were not saved with Update are dropped.
 * **1.118** – SB Manager: thumbnails are no longer re-created when a view is selected; only Save, Update and Refresh Thumbnail create them. Thumbnails from older versions are reused.

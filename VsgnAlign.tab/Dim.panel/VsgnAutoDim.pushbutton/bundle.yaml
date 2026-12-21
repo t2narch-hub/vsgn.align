@@ -1,9 +1,10 @@
 title: "Auto\nDim"
 tooltip: |
   Select walls / floors / roofs / ceilings / foundations in a plan view, then click
-  Auto Dim:
-  - the length of every outer edge (walls: exterior face),
-  - for every grid direction parallel to an edge (skewed grids too), one dimension
-    from the nearest grid to the nearest face or corner of the element.
+  Auto Dim and choose the dimension type:
+  - the length of every edge on the outer outline of the selection
+    (faces into a courtyard are skipped, open notches are kept),
+  - for every grid direction parallel to an edge (skewed grids too), a dimension
+    string from the nearest grid through every corner of the outline.
   One Undo step.
 author: Tu Thanh Nhan

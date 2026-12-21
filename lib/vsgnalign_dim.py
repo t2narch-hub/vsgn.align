@@ -4,11 +4,14 @@ vsgnalign_dim.py - Auto Dim of the Vsgn-Align pyRevit extension.
 Author: Tu Thanh Nhan
 
 Select walls / floors / roofs / ceilings / foundations in a plan view, run Auto Dim:
-  * edge dims  : the length of every outer edge of the element (walls: exterior
-                 face + free ends; interior wall faces are skipped)
-  * grid dims  : for every grid direction that is parallel to an edge of the
-                 element (orthogonal or skewed grids), one dimension from the
-                 nearest grid to the nearest face / corner of the element
+  * edge dims  : the length of every edge on the OUTER outline of the selection
+                 (faces that look into a courtyard / the inside of a ring of walls
+                 are skipped; faces in open notches are kept)
+  * grid dims  : for every grid direction parallel to an edge (orthogonal or
+                 skewed grids), one dimension string from the nearest grid to
+                 every corner of the outer outline (falls back to one dimension
+                 per corner when Revit refuses the string)
+The dimension type is chosen before the dimensions are created.
 
 Everything is computed in plan (XY). Compatible with Revit 2017 - 2026
 (IronPython 2.7 and CPython 3 engines). One Undo step.
@@ -19,12 +22,12 @@ import math
 from Autodesk.Revit.DB import (
     XYZ, Line, Options, Solid, GeometryInstance, PlanarFace, ReferenceArray, Reference,
     Transaction, SubTransaction, Wall, Grid, FilteredElementCollector, ViewType,
-    HostObjectUtils, ShellLayerType, ElementId,
+    ElementId,
 )
 from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
-from pyrevit import revit, forms
+from pyrevit import revit, forms, script
 
 __author__ = "Tu Thanh Nhan"
 
@@ -121,20 +124,6 @@ def _stable(doc, ref):
         return None
 
 
-def _interior_faces(doc, element):
-    """Stable ids of the interior side faces of a wall (skipped: 'outer face' rule)."""
-    out = set()
-    if isinstance(element, Wall):
-        try:
-            for r in HostObjectUtils.GetSideFaces(element, ShellLayerType.Interior):
-                s = _stable(doc, r)
-                if s:
-                    out.add(s)
-        except Exception:
-            pass
-    return out
-
-
 def element_segments(doc, view, element):
     opt = Options()
     opt.ComputeReferences = True
@@ -142,7 +131,6 @@ def element_segments(doc, view, element):
     geom = element.get_Geometry(opt)
     if geom is None:
         return []
-    skip = _interior_faces(doc, element)
     segs = []
     for solid, tf in _solids(geom):
         to_model = (lambda q: tf.OfPoint(q)) if tf is not None else (lambda q: q)
@@ -152,8 +140,6 @@ def element_segments(doc, view, element):
             fn = face.FaceNormal if tf is None else tf.OfVector(face.FaceNormal)
             if abs(fn.Z) > 1e-6:
                 continue  # not vertical: top / bottom / sloped face
-            if _stable(doc, face.Reference) in skip:
-                continue
             n = _norm((fn.X, fn.Y))
             t = _perp(n)
             pts, corners = [], []
@@ -191,6 +177,47 @@ def merge_collinear(segs):
 
 
 # --------------------------------------------------------------------------
+# Outer outline: a face is outer when, standing just outside it, one can see
+# out to infinity in at least one direction without crossing any selected face.
+# Faces into a courtyard (ring of walls) are blocked in every direction; faces
+# in an open notch still see out through the opening.
+# --------------------------------------------------------------------------
+_RAY_DIRS = [(math.cos(math.radians(a)), math.sin(math.radians(a)))
+             for a in [k * 5.0 + 1.7 for k in range(72)]]
+
+
+def _ray_blocked(p, d, segs):
+    for s in segs:
+        a = s.point(s.smin)
+        b = s.point(s.smax)
+        e = (b[0] - a[0], b[1] - a[1])
+        den = d[0] * e[1] - d[1] * e[0]
+        if abs(den) < 1e-12:
+            continue
+        w = (a[0] - p[0], a[1] - p[1])
+        t = (w[0] * e[1] - w[1] * e[0]) / den      # along the ray
+        u = (w[0] * d[1] - w[1] * d[0]) / den      # along the segment
+        if t > 1e-9 and -1e-9 <= u <= 1.0 + 1e-9:
+            return True
+    return False
+
+
+def outer_segments(segs):
+    eps = 20.0 * MM
+    out = []
+    for s in segs:
+        mid = s.point((s.smin + s.smax) / 2.0)
+        p = (mid[0] + s.n[0] * eps, mid[1] + s.n[1] * eps)
+        for d in _RAY_DIRS:
+            if _dot(d, s.n) <= 0:
+                continue          # looking back through the face itself
+            if not _ray_blocked(p, d, segs):
+                out.append(s)
+                break
+    return out
+
+
+# --------------------------------------------------------------------------
 # References at the two ends of an edge
 # --------------------------------------------------------------------------
 def _end_reference(seg, s_end, all_segs):
@@ -216,7 +243,7 @@ def _end_reference(seg, s_end, all_segs):
 # --------------------------------------------------------------------------
 # Dimension creation
 # --------------------------------------------------------------------------
-def _make_dim(doc, view, refs, p0, p1):
+def _make_dim(doc, view, refs, p0, p1, dim_type=None):
     """Create a linear dimension; returns the dimension or None (never raises)."""
     arr = ReferenceArray()
     for r in refs:
@@ -233,11 +260,21 @@ def _make_dim(doc, view, refs, p0, p1):
     st = SubTransaction(doc)
     st.Start()
     try:
-        dim = doc.Create.NewDimension(view, Line.CreateBound(a, b), arr)
+        line = Line.CreateBound(a, b)
+        if dim_type is not None:
+            dim = doc.Create.NewDimension(view, line, arr, dim_type)
+        else:
+            dim = doc.Create.NewDimension(view, line, arr)
         doc.Regenerate()
         value = dim.Value
         if value is not None and value < POS_TOL:
             raise Exception("zero-length dimension")
+        try:   # dimension string: no zero segment allowed either
+            for seg in dim.Segments:
+                if seg.Value is not None and seg.Value < POS_TOL:
+                    raise Exception("zero-length segment")
+        except AttributeError:
+            pass
         st.Commit()
         return dim
     except Exception:
@@ -246,7 +283,7 @@ def _make_dim(doc, view, refs, p0, p1):
         return None
 
 
-def dim_edges(doc, view, segs):
+def dim_edges(doc, view, segs, dim_type=None):
     """Length of every outer edge, placed outside the element."""
     made, failed = 0, 0
     off = EDGE_OFFSET_MM * MM * _scale(view)
@@ -261,7 +298,7 @@ def dim_edges(doc, view, segs):
         base = seg.d + off
         p0 = (seg.n[0] * base + seg.t[0] * seg.smin, seg.n[1] * base + seg.t[1] * seg.smin)
         p1 = (seg.n[0] * base + seg.t[0] * seg.smax, seg.n[1] * base + seg.t[1] * seg.smax)
-        if _make_dim(doc, view, [r0, r1], p0, p1) is not None:
+        if _make_dim(doc, view, [r0, r1], p0, p1, dim_type) is not None:
             made += 1
         else:
             failed += 1
@@ -283,17 +320,38 @@ def _grids_in_view(doc, view):
     return out
 
 
-def dim_grids(doc, view, segs):
-    """For every grid direction parallel to an edge: one dim from the nearest grid
-    to the nearest face (parallel to the grid) or corner of the element."""
+def _features_across(segs, n):
+    """Points of the outer outline measured along n (across the grids):
+    faces parallel to the grids (face reference) and corners (vertex reference).
+    Returns [(position, reference, position along the grid)] without duplicates."""
+    gdir = _perp(n)
+    feats = []
+    for s in segs:
+        if _parallel(s.n, n):
+            mid = s.point((s.smin + s.smax) / 2.0)
+            feats.append((_dot(mid, n), s.ref, _dot(mid, gdir), 0))
+    for s in segs:
+        for _, p, ref in s.corners:
+            if ref is not None:
+                feats.append((_dot(p, n), ref, _dot(p, gdir), 1))
+    feats.sort(key=lambda f: (f[0], f[3]))   # faces first at equal position
+    out = []
+    for f in feats:
+        if out and abs(f[0] - out[-1][0]) < POS_TOL:
+            continue
+        out.append(f)
+    return out
+
+
+def dim_grids(doc, view, segs, dim_type=None):
+    """For every grid direction parallel to an edge: a dimension string from the
+    nearest grid through every corner / face of the outer outline. When Revit
+    refuses the string, one dimension per point."""
     made, failed = 0, 0
     grids = _grids_in_view(doc, view)
     if not grids:
         return 0, 0, True
     off = GRID_OFFSET_MM * MM * _scale(view)
-    corners = []
-    for s in segs:
-        corners.extend((p, ref) for _, p, ref in s.corners if ref is not None)
     all_pts = [s.point(s.smin) for s in segs] + [s.point(s.smax) for s in segs]
 
     directions = []
@@ -304,32 +362,35 @@ def dim_grids(doc, view, segs):
     for gdir in directions:
         n = _perp(gdir)
         lines = [(g, _dot(p0, n)) for g, d, p0 in grids if _parallel(d, gdir)]
-        # element features measured across the grids (along n)
-        feats = [(_dot(s.point((s.smin + s.smax) / 2.0), n), s.ref, "face",
-                  _dot(s.point((s.smin + s.smax) / 2.0), gdir))
-                 for s in segs if _parallel(s.n, n)]
-        feats += [(_dot(p, n), ref, "corner", _dot(p, gdir)) for p, ref in corners]
+        feats = _features_across(segs, n)
         if not feats:
             continue
-        best = None
-        for g, gpos in lines:
-            for fpos, fref, kind, _ in feats:
-                dist = abs(fpos - gpos)
-                rank = (dist + (0 if kind == "face" else POS_TOL * 0.5))
-                if best is None or rank < best[0]:
-                    best = (rank, dist, g, gpos, fpos, fref)
-        _, dist, g, gpos, fpos, fref = best
-        if dist < POS_TOL:
-            continue  # the element sits on the grid: nothing to dimension
-        # place the dim line outside the element, on its side along the grid
+        # nearest grid to the outline
+        best = min(lines, key=lambda gl: min(abs(f[0] - gl[1]) for f in feats))
+        grid, gpos = best
+        points = [f for f in feats if abs(f[0] - gpos) >= POS_TOL]
+        if not points:
+            continue
         along = [_dot(p, gdir) for p in all_pts]
         gline = max(along) + off
-        p0 = (n[0] * gpos + gdir[0] * gline, n[1] * gpos + gdir[1] * gline)
-        p1 = (n[0] * fpos + gdir[0] * gline, n[1] * fpos + gdir[1] * gline)
-        if _make_dim(doc, view, [Reference(g), fref], p0, p1) is not None:
+        lo = min([gpos] + [f[0] for f in points])
+        hi = max([gpos] + [f[0] for f in points])
+        p0 = (n[0] * lo + gdir[0] * gline, n[1] * lo + gdir[1] * gline)
+        p1 = (n[0] * hi + gdir[0] * gline, n[1] * hi + gdir[1] * gline)
+        refs = [Reference(grid)] + [f[1] for f in points]
+        if _make_dim(doc, view, refs, p0, p1, dim_type) is not None:
             made += 1
-        else:
-            failed += 1
+            continue
+        # fallback: one dimension grid -> point, stacked outwards
+        step = off * 0.5
+        for k, f in enumerate(points):
+            gl = gline + step * k
+            a = (n[0] * gpos + gdir[0] * gl, n[1] * gpos + gdir[1] * gl)
+            b = (n[0] * f[0] + gdir[0] * gl, n[1] * f[0] + gdir[1] * gl)
+            if _make_dim(doc, view, [Reference(grid), f[1]], a, b, dim_type) is not None:
+                made += 1
+            else:
+                failed += 1
     return made, failed, False
 
 
@@ -364,6 +425,58 @@ def _dimmable(e):
         return False
 
 
+def _type_name(t):
+    try:
+        from Autodesk.Revit.DB import BuiltInParameter
+        p = t.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p is not None and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        return t.Name
+    except Exception:
+        return "Dimension type"
+
+
+def _choose_dim_type(doc):
+    """Ask for the linear dimension type; remembers the last choice.
+    Returns (DimensionType or None for the default, cancelled)."""
+    from Autodesk.Revit.DB import DimensionType, DimensionStyleType
+    types = []
+    for t in FilteredElementCollector(doc).OfClass(DimensionType).ToElements():
+        try:
+            if t.StyleType in (DimensionStyleType.Linear, DimensionStyleType.Aligned):
+                types.append(t)
+        except Exception:
+            pass
+    if not types:
+        return None, False
+    by_name = {}
+    for t in types:
+        by_name.setdefault(_type_name(t), t)
+    names = sorted(by_name, key=lambda x: x.lower())
+    cfg = script.get_config("VsgnAlign")
+    try:
+        last = cfg.get_option("autodim_type", "")
+    except Exception:
+        last = ""
+    if last in names:
+        names.remove(last)
+        names.insert(0, last)
+    choice = forms.SelectFromList.show(
+        names, title=TITLE + " - Dimension type", button_name="Create dimensions",
+        multiselect=False)
+    if not choice:
+        return None, True
+    try:
+        cfg.autodim_type = choice
+        script.save_config()
+    except Exception:
+        pass
+    return by_name[choice], False
+
+
 def auto_dim():
     uidoc = revit.uidoc
     doc = revit.doc
@@ -385,22 +498,24 @@ def auto_dim():
     if not elements:
         return
 
-    edge_made = edge_failed = grid_made = grid_failed = 0
-    no_grid = False
+    dim_type, cancelled = _choose_dim_type(doc)
+    if cancelled:
+        return
+
+    # all selected elements together: the outer outline of the whole group
+    segs = []
+    for e in elements:
+        segs.extend(element_segments(doc, view, e))
+    outer = outer_segments(segs)
+    if not outer:
+        forms.alert("No outer edge found on the selected elements.", title=TITLE)
+        return
+
     t = Transaction(doc, "Vsgn-Align - Auto Dim")
     t.Start()
     try:
-        for e in elements:
-            segs = element_segments(doc, view, e)
-            if not segs:
-                continue
-            m, f = dim_edges(doc, view, segs)
-            edge_made += m
-            edge_failed += f
-            m, f, ng = dim_grids(doc, view, segs)
-            grid_made += m
-            grid_failed += f
-            no_grid = no_grid or ng
+        edge_made, edge_failed = dim_edges(doc, view, outer, dim_type)
+        grid_made, grid_failed, no_grid = dim_grids(doc, view, outer, dim_type)
         t.Commit()
     except Exception as ex:
         if t.HasStarted() and not t.HasEnded():
