@@ -4,7 +4,7 @@ tooltip: |
   Auto Dim and choose the dimension type:
   - the length of every edge on the outer outline of the selection
     (faces into a courtyard are skipped, open notches are kept),
-  - for every grid direction parallel to an edge (skewed grids too), a dimension
-    string from the nearest grid through every corner of the outline.
+  - every corner of the outline -> the nearest grid of each of the 2 main grid
+    directions (dimension line through the corner).
   One Undo step.
 author: Tu Thanh Nhan

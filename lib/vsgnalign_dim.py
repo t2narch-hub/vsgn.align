@@ -7,10 +7,10 @@ Select walls / floors / roofs / ceilings / foundations in a plan view, run Auto 
   * edge dims  : the length of every edge on the OUTER outline of the selection
                  (faces that look into a courtyard / the inside of a ring of walls
                  are skipped; faces in open notches are kept)
-  * grid dims  : for every grid direction parallel to an edge (orthogonal or
-                 skewed grids), one dimension string from the nearest grid to
-                 every corner of the outer outline (falls back to one dimension
-                 per corner when Revit refuses the string)
+  * grid dims  : every corner of the outer outline gets 2 dimensions, one to
+                 the nearest grid of each of the 2 main grid directions (the
+                 direction with the most grids and the other one). Each
+                 dimension line passes through its corner.
 The dimension type is chosen before the dimensions are created.
 
 Everything is computed in plan (XY). Compatible with Revit 2017 - 2026
@@ -34,7 +34,6 @@ __author__ = "Tu Thanh Nhan"
 TITLE = "Vsgn-Align - Auto Dim"
 MM = 1.0 / 304.8
 EDGE_OFFSET_MM = 8.0      # paper distance from the element to its edge dims
-GRID_OFFSET_MM = 16.0     # paper distance from the element to its grid dims
 MIN_EDGE_MM = 50.0        # model length: shorter edges are not dimensioned
 PAR_TOL = 1e-3            # direction tolerance (sin of angle)
 POS_TOL = 1.0 * MM        # 1 mm in model
@@ -320,74 +319,90 @@ def _grids_in_view(doc, view):
     return out
 
 
-def _features_across(segs, n):
-    """Points of the outer outline measured along n (across the grids):
-    faces parallel to the grids (face reference) and corners (vertex reference).
-    Returns [(position, reference, position along the grid)] without duplicates."""
-    gdir = _perp(n)
-    feats = []
+def _main_directions(grids):
+    """The 2 main grid directions: the one with the most grids, then among the
+    others the one with the most grids (ties: the most perpendicular)."""
+    groups = []
+    for _, d, _ in grids:
+        for gr in groups:
+            if _parallel(gr[0], d):
+                gr[1] += 1
+                break
+        else:
+            groups.append([d, 1])
+    if not groups:
+        return []
+    groups.sort(key=lambda gr: -gr[1])
+    first = groups[0][0]
+    others = [gr for gr in groups[1:]]
+    if not others:
+        return [first]
+    second = max(others, key=lambda gr: (gr[1], abs(first[0] * gr[0][1] - first[1] * gr[0][0])))[0]
+    return [first, second]
+
+
+def _outer_corners(segs):
+    """Corners of the outer outline, ordered around the outline (counter-clockwise
+    around its centre), without duplicates: [(point2d, [segments meeting there])]."""
+    corners = []
     for s in segs:
+        for sv in (s.smin, s.smax):
+            p = s.point(sv)
+            for c in corners:
+                if math.hypot(c[0][0] - p[0], c[0][1] - p[1]) < POS_TOL:
+                    c[1].append(s)
+                    break
+            else:
+                corners.append((p, [s]))
+    if corners:
+        cx = sum(c[0][0] for c in corners) / len(corners)
+        cy = sum(c[0][1] for c in corners) / len(corners)
+        corners.sort(key=lambda c: math.atan2(c[0][1] - cy, c[0][0] - cx))
+    return corners
+
+
+def _corner_reference(p, segs_here, n):
+    """Reference of a corner measured along n: a face through the corner that is
+    parallel to the grids (always dimensionable), else the vertical edge."""
+    for s in segs_here:
         if _parallel(s.n, n):
-            mid = s.point((s.smin + s.smax) / 2.0)
-            feats.append((_dot(mid, n), s.ref, _dot(mid, gdir), 0))
-    for s in segs:
-        for _, p, ref in s.corners:
-            if ref is not None:
-                feats.append((_dot(p, n), ref, _dot(p, gdir), 1))
-    feats.sort(key=lambda f: (f[0], f[3]))   # faces first at equal position
-    out = []
-    for f in feats:
-        if out and abs(f[0] - out[-1][0]) < POS_TOL:
-            continue
-        out.append(f)
-    return out
+            return s.ref
+    for s in segs_here:
+        for _, q, ref in s.corners:
+            if ref is not None and math.hypot(q[0] - p[0], q[1] - p[1]) < POS_TOL:
+                return ref
+    return None
 
 
 def dim_grids(doc, view, segs, dim_type=None):
-    """For every grid direction parallel to an edge: a dimension string from the
-    nearest grid through every corner / face of the outer outline. When Revit
-    refuses the string, one dimension per point."""
+    """Every outer corner -> nearest grid of each of the 2 main grid directions.
+    The dimension line passes through the corner."""
     made, failed = 0, 0
     grids = _grids_in_view(doc, view)
     if not grids:
         return 0, 0, True
-    off = GRID_OFFSET_MM * MM * _scale(view)
-    all_pts = [s.point(s.smin) for s in segs] + [s.point(s.smax) for s in segs]
-
-    directions = []
-    for g, gdir, _ in grids:
-        if any(_parallel(gdir, s.t) for s in segs) and not any(_parallel(gdir, d) for d in directions):
-            directions.append(gdir)
-
-    for gdir in directions:
+    corners = _outer_corners(segs)
+    done = set()   # (grid, reference) already dimensioned: same value, skip
+    for gdir in _main_directions(grids):
         n = _perp(gdir)
         lines = [(g, _dot(p0, n)) for g, d, p0 in grids if _parallel(d, gdir)]
-        feats = _features_across(segs, n)
-        if not feats:
-            continue
-        # nearest grid to the outline
-        best = min(lines, key=lambda gl: min(abs(f[0] - gl[1]) for f in feats))
-        grid, gpos = best
-        points = [f for f in feats if abs(f[0] - gpos) >= POS_TOL]
-        if not points:
-            continue
-        along = [_dot(p, gdir) for p in all_pts]
-        gline = max(along) + off
-        lo = min([gpos] + [f[0] for f in points])
-        hi = max([gpos] + [f[0] for f in points])
-        p0 = (n[0] * lo + gdir[0] * gline, n[1] * lo + gdir[1] * gline)
-        p1 = (n[0] * hi + gdir[0] * gline, n[1] * hi + gdir[1] * gline)
-        refs = [Reference(grid)] + [f[1] for f in points]
-        if _make_dim(doc, view, refs, p0, p1, dim_type) is not None:
-            made += 1
-            continue
-        # fallback: one dimension grid -> point, stacked outwards
-        step = off * 0.5
-        for k, f in enumerate(points):
-            gl = gline + step * k
-            a = (n[0] * gpos + gdir[0] * gl, n[1] * gpos + gdir[1] * gl)
-            b = (n[0] * f[0] + gdir[0] * gl, n[1] * f[0] + gdir[1] * gl)
-            if _make_dim(doc, view, [Reference(grid), f[1]], a, b, dim_type) is not None:
+        for p, segs_here in corners:
+            pos = _dot(p, n)
+            grid, gpos = min(lines, key=lambda gl: abs(pos - gl[1]))
+            if abs(pos - gpos) < POS_TOL:
+                continue          # the corner is on the grid
+            ref = _corner_reference(p, segs_here, n)
+            if ref is None:
+                failed += 1
+                continue
+            key = (id(grid), id(ref))
+            if key in done:
+                continue
+            done.add(key)
+            along = _dot(p, gdir)
+            a = (n[0] * gpos + gdir[0] * along, n[1] * gpos + gdir[1] * along)
+            b = (n[0] * pos + gdir[0] * along, n[1] * pos + gdir[1] * along)
+            if _make_dim(doc, view, [Reference(grid), ref], a, b, dim_type) is not None:
                 made += 1
             else:
                 failed += 1
