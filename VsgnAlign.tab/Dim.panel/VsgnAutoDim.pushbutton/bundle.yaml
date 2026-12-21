@@ -2,9 +2,10 @@ title: "Auto\nDim"
 tooltip: |
   Select walls / floors / roofs / ceilings / foundations in a plan view, then click
   Auto Dim and choose the dimension type:
-  - the length of every edge on the outer outline of the selection
-    (faces into a courtyard are skipped, open notches are kept),
-  - every corner of the outline -> the nearest grid of each of the 2 main grid
-    directions (dimension line through the corner).
+  - the length of every outer edge (one side per wall: the outside; wall-end
+    thickness and faces into a courtyard are not dimensioned),
+  - every outer corner -> the nearest grid of each of the 2 main grid
+    directions, placed 16 mm (paper) outside the corner.
+  Select all walls of a planter together so the outside is found correctly.
   One Undo step.
 author: Tu Thanh Nhan

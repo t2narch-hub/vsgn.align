@@ -4,13 +4,14 @@ vsgnalign_dim.py - Auto Dim of the Vsgn-Align pyRevit extension.
 Author: Tu Thanh Nhan
 
 Select walls / floors / roofs / ceilings / foundations in a plan view, run Auto Dim:
-  * edge dims  : the length of every edge on the OUTER outline of the selection
-                 (faces that look into a courtyard / the inside of a ring of walls
-                 are skipped; faces in open notches are kept)
+  * edge dims  : the length of every edge on the OUTER side: of the two parallel
+                 faces of a wall only the more open one (the outside) is used,
+                 wall-end thickness faces are not dimensioned, faces into a
+                 courtyard are skipped
   * grid dims  : every corner of the outer outline gets 2 dimensions, one to
                  the nearest grid of each of the 2 main grid directions (the
-                 direction with the most grids and the other one). Each
-                 dimension line passes through its corner.
+                 direction with the most grids and the other one), placed 16 mm
+                 (paper) outside the corner; equal distances only once.
 The dimension type is chosen before the dimensions are created.
 
 Everything is computed in plan (XY). Compatible with Revit 2017 - 2026
@@ -34,6 +35,8 @@ __author__ = "Tu Thanh Nhan"
 TITLE = "Vsgn-Align - Auto Dim"
 MM = 1.0 / 304.8
 EDGE_OFFSET_MM = 8.0      # paper distance from the element to its edge dims
+GRID_OFFSET_MM = 16.0     # paper distance from the corner to its grid dims
+MAX_THICK_MM = 1500.0     # two opposite faces closer than this = one wall / slab edge
 MIN_EDGE_MM = 50.0        # model length: shorter edges are not dimensioned
 PAR_TOL = 1e-3            # direction tolerance (sin of angle)
 POS_TOL = 1.0 * MM        # 1 mm in model
@@ -90,6 +93,9 @@ class Seg(object):
         self.smin = smin          # extent along t
         self.smax = smax
         self.corners = corners    # [(s, point2d, edge reference)] vertical edges
+        self.owner = None         # element id (string)
+        self.score = 0.0          # how open the face is to the outside (0..1)
+        self.paired = False       # one side of a thickness pair (wall faces)
 
     @property
     def length(self):
@@ -155,7 +161,11 @@ def element_segments(doc, view, element):
             ss = [_dot(p, t) for p in pts]
             d = sum(_dot(p, n) for p in pts) / len(pts)
             segs.append(Seg(face.Reference, n, t, d, min(ss), max(ss), corners))
-    return merge_collinear(segs)
+    segs = merge_collinear(segs)
+    owner = str(element.Id)
+    for sg in segs:
+        sg.owner = owner
+    return segs
 
 
 def merge_collinear(segs):
@@ -201,19 +211,85 @@ def _ray_blocked(p, d, segs):
     return False
 
 
-def outer_segments(segs):
+def _openness(seg, segs):
+    """Share of the outward directions in which the face sees out to infinity."""
     eps = 20.0 * MM
-    out = []
-    for s in segs:
-        mid = s.point((s.smin + s.smax) / 2.0)
-        p = (mid[0] + s.n[0] * eps, mid[1] + s.n[1] * eps)
-        for d in _RAY_DIRS:
-            if _dot(d, s.n) <= 0:
-                continue          # looking back through the face itself
-            if not _ray_blocked(p, d, segs):
-                out.append(s)
-                break
-    return out
+    mid = seg.point((seg.smin + seg.smax) / 2.0)
+    p = (mid[0] + seg.n[0] * eps, mid[1] + seg.n[1] * eps)
+    total = free = 0
+    for d in _RAY_DIRS:
+        if _dot(d, seg.n) <= 0.05:
+            continue              # looking back along / through the face
+        total += 1
+        if not _ray_blocked(p, d, segs):
+            free += 1
+    return float(free) / total if total else 0.0
+
+
+def _thickness_partner(a, b):
+    """True when a and b are the two opposite faces of one wall / slab edge."""
+    if a.owner != b.owner or not _same_dir(a.n, (-b.n[0], -b.n[1])):
+        return False
+    thick = abs(a.d + b.d)          # b.n = -a.n  ->  b.d = -(a.n . p)
+    if not (POS_TOL < thick < MAX_THICK_MM * MM):
+        return False
+    lo, hi = max(a.smin, -b.smax), min(a.smax, -b.smin)   # b's extent seen along a.t
+    return hi - lo > 0.3 * min(a.length, b.length)
+
+
+def outer_segments(segs):
+    """Split the faces into
+      long  : the outer side of every wall (one face of each thickness pair, the
+              more open one) and the outer faces of elements without pairs
+              (floors...); these get edge dims and their corners grid dims
+      ends  : wall ends / thickness faces that see outside; only used as
+              references at the corners, never dimensioned themselves."""
+    for sg in segs:
+        sg.score = _openness(sg, segs)
+        sg.paired = False
+    dropped = set()
+    owners_with_pairs = set()
+    for i, a in enumerate(segs):
+        for b in segs[i + 1:]:
+            if _thickness_partner(a, b):
+                owners_with_pairs.add(a.owner)
+                a.paired = b.paired = True
+                loser = b if a.score >= b.score else a
+                dropped.add(id(loser))
+    long_faces, ends = [], []
+    for sg in segs:
+        if id(sg) in dropped or sg.score <= 0.0:
+            continue
+        if sg.paired or sg.owner not in owners_with_pairs:
+            long_faces.append(sg)
+        else:
+            ends.append(sg)
+    return _absorb_collinear(long_faces, ends)
+
+
+def _absorb_collinear(long_faces, ends):
+    """Butt-joined walls: one outer edge = body of one wall + end of the other.
+    Merge collinear touching faces (any element) into the outer face."""
+    pool = long_faces + ends
+    used = set()
+    for a in long_faces:
+        if id(a) in used:
+            continue
+        changed = True
+        while changed:
+            changed = False
+            for b in pool:
+                if b is a or id(b) in used:
+                    continue
+                if (_same_dir(a.n, b.n) and abs(a.d - b.d) < POS_TOL
+                        and b.smin <= a.smax + POS_TOL and b.smax >= a.smin - POS_TOL):
+                    a.smin = min(a.smin, b.smin)
+                    a.smax = max(a.smax, b.smax)
+                    a.corners = a.corners + b.corners
+                    used.add(id(b))
+                    changed = True
+    return ([x for x in long_faces if id(x) not in used],
+            [x for x in ends if id(x) not in used])
 
 
 # --------------------------------------------------------------------------
@@ -282,15 +358,16 @@ def _make_dim(doc, view, refs, p0, p1, dim_type=None):
         return None
 
 
-def dim_edges(doc, view, segs, dim_type=None):
+def dim_edges(doc, view, segs, dim_type=None, ref_segs=None):
     """Length of every outer edge, placed outside the element."""
     made, failed = 0, 0
     off = EDGE_OFFSET_MM * MM * _scale(view)
+    ref_segs = segs + (ref_segs or [])
     for seg in segs:
         if seg.length < MIN_EDGE_MM * MM:
             continue
-        r0 = _end_reference(seg, seg.smin, segs)
-        r1 = _end_reference(seg, seg.smax, segs)
+        r0 = _end_reference(seg, seg.smin, ref_segs)
+        r1 = _end_reference(seg, seg.smax, ref_segs)
         if r0 is None or r1 is None:
             failed += 1
             continue
@@ -376,13 +453,14 @@ def _corner_reference(p, segs_here, n):
 
 def dim_grids(doc, view, segs, dim_type=None):
     """Every outer corner -> nearest grid of each of the 2 main grid directions.
-    The dimension line passes through the corner."""
+    The dimension line runs GRID_OFFSET_MM (paper) outside the corner."""
     made, failed = 0, 0
     grids = _grids_in_view(doc, view)
     if not grids:
         return 0, 0, True
     corners = _outer_corners(segs)
-    done = set()   # (grid, reference) already dimensioned: same value, skip
+    off = GRID_OFFSET_MM * MM * _scale(view)
+    done = set()   # (grid, position) already dimensioned
     for gdir in _main_directions(grids):
         n = _perp(gdir)
         lines = [(g, _dot(p0, n)) for g, d, p0 in grids if _parallel(d, gdir)]
@@ -395,11 +473,14 @@ def dim_grids(doc, view, segs, dim_type=None):
             if ref is None:
                 failed += 1
                 continue
-            key = (id(grid), id(ref))
+            key = (id(grid), int(round(pos / POS_TOL)))   # same grid + same distance
             if key in done:
-                continue
+                continue                                    # = same value: once only
             done.add(key)
-            along = _dot(p, gdir)
+            # outward side of the corner along the dimension line placement axis
+            out = (sum(sg.n[0] for sg in segs_here), sum(sg.n[1] for sg in segs_here))
+            side = 1.0 if _dot(out, gdir) >= 0 else -1.0
+            along = _dot(p, gdir) + side * off
             a = (n[0] * gpos + gdir[0] * along, n[1] * gpos + gdir[1] * along)
             b = (n[0] * pos + gdir[0] * along, n[1] * pos + gdir[1] * along)
             if _make_dim(doc, view, [Reference(grid), ref], a, b, dim_type) is not None:
@@ -521,7 +602,7 @@ def auto_dim():
     segs = []
     for e in elements:
         segs.extend(element_segments(doc, view, e))
-    outer = outer_segments(segs)
+    outer, ends = outer_segments(segs)
     if not outer:
         forms.alert("No outer edge found on the selected elements.", title=TITLE)
         return
@@ -529,7 +610,7 @@ def auto_dim():
     t = Transaction(doc, "Vsgn-Align - Auto Dim")
     t.Start()
     try:
-        edge_made, edge_failed = dim_edges(doc, view, outer, dim_type)
+        edge_made, edge_failed = dim_edges(doc, view, outer, dim_type, ends)
         grid_made, grid_failed, no_grid = dim_grids(doc, view, outer, dim_type)
         t.Commit()
     except Exception as ex:

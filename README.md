@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.122
+**Version:** 1.123
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -76,6 +76,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.123** – Auto Dim: one side per wall (the outside), no wall-end thickness dims, outer corners only, grid dims 16 mm outside the corner, equal distances once.
 * **1.122** – Auto Dim: every outer corner is dimensioned to the nearest grid of the 2 main grid directions, dimension line through the corner (replaces the long strings).
 * **1.121** – Auto Dim: only the outer outline of the whole selection is dimensioned; grid dims are strings through every corner; dimension type chosen before dimensioning.
 * **1.120** – New Dim panel: Auto Dim (outer edge lengths + nearest grid in every parallel direction).
