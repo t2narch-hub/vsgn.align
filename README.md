@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.125
+**Version:** 1.126
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -21,9 +21,9 @@ spot elevations and viewports in Revit.
 
 | Panel | Column 1 | Column 2 | Column 3 |
 |---|---|---|---|
-| Tags | Untangle Vertical | Untangle Horizontal | Arrange |
-| | Untangle V + Left | Untangle H + Top | Settings |
-| | Untangle V + Right | Untangle H + Bottom | About |
+| Tags | Untangle Vertical | Settings |
+| | Untangle V + Left | About |
+| | Untangle V + Right | |
 
 * **Untangle**: reorder tags / spot elevations so their leaders do not cross, then space the texts.
   *+ Left / Right* lines the texts up on their left / right edges, *+ Top / Bottom* on the top / bottom of the letters.
@@ -76,6 +76,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.126** – Auto Dim lists only Linear dimension types (the snap distance was read from a same-named Aligned type) and reports the snap distance used. Untangle Horizontal and Arrange hidden (moved to `_disabled/`); Settings / About aligned on the 3-row grid.
 * **1.125** – Auto Dim: dimension layers follow the chosen type's Dimension Line Snap Distance (edge dims 1x, grid dims 2x).
 * **1.124** – Auto Dim: the nearest grid is chosen from the grid as drawn in the view (2D extents / scope box); grids drawn only in another zone are skipped.
 * **1.123** – Auto Dim: one side per wall (the outside), no wall-end thickness dims, outer corners only, grid dims 16 mm outside the corner, equal distances once.

@@ -588,6 +588,14 @@ def _snap_distance(dim_type):
             p = dim_type.LookupParameter("Dimension Line Snap Distance")
         except Exception:
             p = None
+    if p is None:
+        try:
+            for q in dim_type.Parameters:
+                if "snap" in q.Definition.Name.lower():
+                    p = q
+                    break
+        except Exception:
+            p = None
     try:
         value = p.AsDouble() if p is not None and p.HasValue else 0.0
     except Exception:
@@ -599,13 +607,20 @@ def _choose_dim_type(doc):
     """Ask for the linear dimension type; remembers the last choice.
     Returns (DimensionType or None for the default, cancelled)."""
     from Autodesk.Revit.DB import DimensionType, DimensionStyleType
-    types = []
+    # Auto Dim creates LINEAR dimensions: list only Linear Dimension Style types.
+    # (A Linear and an Aligned type often share the same name; mixing them made
+    # the tool read the snap distance of the Aligned one.)
+    types, aligned = [], []
     for t in FilteredElementCollector(doc).OfClass(DimensionType).ToElements():
         try:
-            if t.StyleType in (DimensionStyleType.Linear, DimensionStyleType.Aligned):
+            if t.StyleType == DimensionStyleType.Linear:
                 types.append(t)
+            elif t.StyleType == DimensionStyleType.Aligned:
+                aligned.append(t)
         except Exception:
             pass
+    if not types:
+        types = aligned
     if not types:
         return None, False
     by_name = {}
@@ -686,8 +701,11 @@ def auto_dim():
     lines = ["Created {} edge dimension(s) and {} grid dimension(s) for {} element(s)."
              .format(edge_made, grid_made, len(elements))]
     if snap:
-        lines.append("Layers from the type's Dimension Line Snap Distance: "
-                     "{:g} mm / {:g} mm.".format(round(snap * 304.8, 2), round(2 * snap * 304.8, 2)))
+        lines.append(u"Type '{}': Dimension Line Snap Distance {:g} mm -> layers "
+                     u"{:g} mm / {:g} mm.".format(_type_name(dim_type), round(snap * 304.8, 2),
+                                                 round(snap * 304.8, 2), round(2 * snap * 304.8, 2)))
+    else:
+        lines.append("The type has no Dimension Line Snap Distance: layers 8 mm / 16 mm.")
     if edge_failed or grid_failed:
         lines.append("Skipped {} dimension(s) Revit could not create (usually angled "
                      "corners).".format(edge_failed + grid_failed))
