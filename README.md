@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.119
+**Version:** 1.120
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -38,6 +38,10 @@ spot elevations and viewports in Revit.
 | View | SB Manager | Save the active section box as a 3D view in a zone (Project Browser: folder > "3D view draft" > zone); apply / open / update / rename / delete saved boxes. Modeless window with thumbnails |
 | View | Quick Arrange | Select view(s) on a sheet: grids / levels switch to 2D and their ends are set a given distance (mm on paper) outside the crop region |
 
+| Panel | Command | Description |
+|---|---|---|
+| Dim | Auto Dim | In a plan view: dimension every outer edge of the selected walls / floors / foundations (walls: exterior face) and the distance from the nearest grid of each direction parallel to an edge (skewed grids too) |
+
 Select elements first and click a command, or click a command, pick elements and press **Finish**.
 
 Notes:
@@ -72,6 +76,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.120** – New Dim panel: Auto Dim (outer edge lengths + nearest grid in every parallel direction).
 * **1.119** – SB Manager: the saved state (section box + orientation) is stored in each saved view; when a saved view is re-opened, changes that were not saved with Update are dropped.
 * **1.118** – SB Manager: thumbnails are no longer re-created when a view is selected; only Save, Update and Refresh Thumbnail create them. Thumbnails from older versions are reused.
 * **1.117** – SB Manager: empty zones and thumbnails are kept per Revit file (cloud model GUID / central path / file path) instead of per project.
