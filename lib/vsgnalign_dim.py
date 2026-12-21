@@ -34,8 +34,10 @@ __author__ = "Tu Thanh Nhan"
 
 TITLE = "Vsgn-Align - Auto Dim"
 MM = 1.0 / 304.8
-EDGE_OFFSET_MM = 8.0      # paper distance from the element to its edge dims
-GRID_OFFSET_MM = 16.0     # paper distance from the corner to its grid dims
+EDGE_OFFSET_MM = 8.0      # fallback paper distance element -> edge dims (layer 1)
+GRID_OFFSET_MM = 16.0     # fallback paper distance corner -> grid dims (layer 2)
+# With a dimension type, the layers follow its "Dimension Line Snap Distance":
+# layer 1 = 1 x snap, layer 2 = 2 x snap.
 MAX_THICK_MM = 1500.0     # two opposite faces closer than this = one wall / slab edge
 MIN_EDGE_MM = 50.0        # model length: shorter edges are not dimensioned
 PAR_TOL = 1e-3            # direction tolerance (sin of angle)
@@ -358,10 +360,10 @@ def _make_dim(doc, view, refs, p0, p1, dim_type=None):
         return None
 
 
-def dim_edges(doc, view, segs, dim_type=None, ref_segs=None):
+def dim_edges(doc, view, segs, dim_type=None, ref_segs=None, offset=None):
     """Length of every outer edge, placed outside the element."""
     made, failed = 0, 0
-    off = EDGE_OFFSET_MM * MM * _scale(view)
+    off = offset if offset is not None else EDGE_OFFSET_MM * MM * _scale(view)
     ref_segs = segs + (ref_segs or [])
     for seg in segs:
         if seg.length < MIN_EDGE_MM * MM:
@@ -484,15 +486,15 @@ def _corner_reference(p, segs_here, n):
     return None
 
 
-def dim_grids(doc, view, segs, dim_type=None):
+def dim_grids(doc, view, segs, dim_type=None, offset=None):
     """Every outer corner -> nearest grid of each of the 2 main grid directions.
-    The dimension line runs GRID_OFFSET_MM (paper) outside the corner."""
+    The dimension line runs outside the corner (layer 2 offset)."""
     made, failed = 0, 0
     grids = _grids_in_view(doc, view)
     if not grids:
         return 0, 0, True
     corners = _outer_corners(segs)
-    off = GRID_OFFSET_MM * MM * _scale(view)
+    off = offset if offset is not None else GRID_OFFSET_MM * MM * _scale(view)
     done = set()   # (grid, position) already dimensioned
     for gdir in _main_directions(grids):
         n = _perp(gdir)
@@ -567,6 +569,30 @@ def _type_name(t):
         return t.Name
     except Exception:
         return "Dimension type"
+
+
+def _snap_distance(dim_type):
+    """'Dimension Line Snap Distance' of the type, in paper feet (None if unset)."""
+    if dim_type is None:
+        return None
+    p = None
+    try:
+        from Autodesk.Revit.DB import BuiltInParameter
+        bip = getattr(BuiltInParameter, "DIM_STYLE_DIM_LINE_SNAP_DISTANCE", None)
+        if bip is not None:
+            p = dim_type.get_Parameter(bip)
+    except Exception:
+        p = None
+    if p is None:
+        try:
+            p = dim_type.LookupParameter("Dimension Line Snap Distance")
+        except Exception:
+            p = None
+    try:
+        value = p.AsDouble() if p is not None and p.HasValue else 0.0
+    except Exception:
+        value = 0.0
+    return value if value > 1e-9 else None
 
 
 def _choose_dim_type(doc):
@@ -644,8 +670,12 @@ def auto_dim():
     t = Transaction(doc, "Vsgn-Align - Auto Dim")
     t.Start()
     try:
-        edge_made, edge_failed = dim_edges(doc, view, outer, dim_type, ends)
-        grid_made, grid_failed, no_grid = dim_grids(doc, view, outer, dim_type)
+        snap = _snap_distance(dim_type)
+        layer = snap * _scale(view) if snap else None   # model distance per layer
+        edge_made, edge_failed = dim_edges(doc, view, outer, dim_type, ends,
+                                           offset=layer)
+        grid_made, grid_failed, no_grid = dim_grids(doc, view, outer, dim_type,
+                                                     offset=2 * layer if layer else None)
         t.Commit()
     except Exception as ex:
         if t.HasStarted() and not t.HasEnded():
@@ -655,6 +685,9 @@ def auto_dim():
 
     lines = ["Created {} edge dimension(s) and {} grid dimension(s) for {} element(s)."
              .format(edge_made, grid_made, len(elements))]
+    if snap:
+        lines.append("Layers from the type's Dimension Line Snap Distance: "
+                     "{:g} mm / {:g} mm.".format(round(snap * 304.8, 2), round(2 * snap * 304.8, 2)))
     if edge_failed or grid_failed:
         lines.append("Skipped {} dimension(s) Revit could not create (usually angled "
                      "corners).".format(edge_failed + grid_failed))

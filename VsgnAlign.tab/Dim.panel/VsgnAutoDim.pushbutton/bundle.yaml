@@ -5,7 +5,8 @@ tooltip: |
   - the length of every outer edge (one side per wall: the outside; wall-end
     thickness and faces into a courtyard are not dimensioned),
   - every outer corner -> the nearest grid of each of the 2 main grid
-    directions, placed 16 mm (paper) outside the corner.
+    directions, outside the corner.
+  Layers follow the type's Dimension Line Snap Distance (edge dims 1x, grid dims 2x).
   Select all walls of a planter together so the outside is found correctly.
   One Undo step.
 author: Tu Thanh Nhan
