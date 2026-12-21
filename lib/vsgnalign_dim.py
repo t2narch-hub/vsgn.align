@@ -4,15 +4,15 @@ vsgnalign_dim.py - Auto Dim of the Vsgn-Align pyRevit extension.
 Author: Tu Thanh Nhan
 
 Select walls / floors / roofs / ceilings / foundations in a plan view, run Auto Dim:
-  * rows       : for each side (2 main grid directions x 2 sides), row I is one
-                 dimension string through every outer corner of that side and the
-                 grids between them, row II the 2 outermost corners + the grids
-                 between them (or the nearest grid outside). Rows sit at 1 x and
-                 2 x the type's Dimension Line Snap Distance.
-  * angled edges (not parallel to a grid direction) keep a length dimension.
-  Outer faces: of the two parallel faces of a wall only the more open one (the
-  outside) is used; wall-end thickness faces and faces into a courtyard are
-  skipped. Only grids drawn across the element (2D extents / scope box) are used.
+  * main corners: the turning points of the outer outline (convex and concave).
+    Collinear wall faces are one edge, also across an opening, so wall ends at
+    an opening are not dimensioned.
+  * corner -> grid: every main corner to the nearest grid of each of the 2 main
+    grid directions, next to the corner (2 x snap distance, outwards). Corners
+    on the same line form one string with their grids (e.g. 2000 | 1255).
+  * edge lengths: every edge between main corners (1 x snap distance).
+  Outer faces: of the two parallel faces of a wall only the outside one is used.
+  Only grids drawn across the element (2D extents / scope box) are used.
 The dimension type is chosen before the dimensions are created.
 
 Everything is computed in plan (XY). Compatible with Revit 2017 - 2026
@@ -40,6 +40,7 @@ GRID_OFFSET_MM = 16.0     # fallback paper distance corner -> grid dims (layer 2
 # With a dimension type, the layers follow its "Dimension Line Snap Distance":
 # layer 1 = 1 x snap, layer 2 = 2 x snap.
 MAX_THICK_MM = 1500.0     # two opposite faces closer than this = one wall / slab edge
+MAX_GAP_MM = 3000.0       # collinear outer faces with a smaller gap = one edge (opening)
 MIN_EDGE_MM = 50.0        # model length: shorter edges are not dimensioned
 PAR_TOL = 1e-3            # direction tolerance (sin of angle)
 POS_TOL = 1.0 * MM        # 1 mm in model
@@ -497,25 +498,6 @@ def _axes(grids, segs):
     return axes
 
 
-def _side_corners(corners, gdir):
-    """Split the corners between the two sides of an axis (+gdir / -gdir).
-    A corner goes to every side its faces look at (also recessed corners of the
-    outer outline); a corner looking at neither side goes to the side of its
-    outward bisector."""
-    sides = {1: [], -1: []}
-    for p, here in corners:
-        placed = False
-        for sigma in (1, -1):
-            side = (gdir[0] * sigma, gdir[1] * sigma)
-            if any(_dot(sg.n, side) > 0.3 for sg in here):
-                sides[sigma].append((p, here))
-                placed = True
-        if not placed:
-            bis = (sum(sg.n[0] for sg in here), sum(sg.n[1] for sg in here))
-            sides[1 if _dot(bis, gdir) >= 0 else -1].append((p, here))
-    return sides
-
-
 def _unique_items(items):
     """[(position, reference, is_grid)] sorted, one per position (grid wins)."""
     items = sorted(items, key=lambda it: (it[0], 0 if it[2] else 1))
@@ -547,65 +529,79 @@ def _chain(doc, view, items, gdir, n, place, dim_type):
     return made, failed
 
 
-def dim_chains(doc, view, segs, dim_type=None, layer=None):
-    """For each side (2 main grid directions x 2 sides):
-      row I  (1 x layer): every outer corner of that side + the grids between them
-      row II (2 x layer): the 2 outermost corners + every grid between them
-                          (or the nearest grid outside when none is between)
+def key_lines(outer):
+    """Main edges of the outline: collinear outer faces are joined, also across an
+    opening up to MAX_GAP_MM (wall ends at the opening are not main corners)."""
+    lines = []
+    for sg in sorted(outer, key=lambda x: x.smin):
+        for ln in lines:
+            if (_same_dir(ln.n, sg.n) and abs(ln.d - sg.d) < POS_TOL
+                    and sg.smin <= ln.smax + MAX_GAP_MM * MM
+                    and sg.smax >= ln.smin - MAX_GAP_MM * MM):
+                ln.smin = min(ln.smin, sg.smin)
+                ln.smax = max(ln.smax, sg.smax)
+                ln.corners = ln.corners + sg.corners
+                break
+        else:
+            ln = Seg(sg.ref, sg.n, sg.t, sg.d, sg.smin, sg.smax, list(sg.corners))
+            ln.owner = sg.owner
+            lines.append(ln)
+    return lines
+
+
+def dim_points(doc, view, lines, dim_type=None, offset=None):
+    """Every main corner -> nearest grid in each of the 2 main grid directions.
+    Each dimension sits next to its corner (offset outwards); corners whose
+    dimensions fall on the same line are joined into one string with their grids
+    (e.g. 2000 | 1255). Equal grid distances are dimensioned once.
     Returns (made, failed, no_grid)."""
-    layer = layer if layer is not None else EDGE_OFFSET_MM * MM * _scale(view)
+    off = offset if offset is not None else GRID_OFFSET_MM * MM * _scale(view)
     grids = _grids_in_view(doc, view)
-    corners = _outer_corners(segs)
-    if not corners:
+    corners = _outer_corners(lines)
+    if not grids or not corners:
         return 0, 0, not grids
     made = failed = 0
-    for gdir in _axes(grids, segs):
+    along_all_axes = {}
+    for gdir in _axes(grids, lines):
         n = _perp(gdir)
         along_all = [_dot(p, gdir) for p, _ in corners]
         span = (min(along_all), max(along_all))
-        lines = [(g, _dot(p0, n), (lo, hi) if _same_dir(d, gdir) else (-hi, -lo))
-                 for g, d, p0, (lo, hi) in grids if _parallel(d, gdir)]
-        # grids drawn across this element (a grid drawn only in another zone is skipped)
-        near = [gl for gl in lines if gl[2][0] - POS_TOL <= span[1] and gl[2][1] + POS_TOL >= span[0]]
-        for sigma, side in _side_corners(corners, gdir).items():
-            pts = []
-            for p, here in side:
-                ref = _corner_reference(p, here, n)
-                if ref is not None:
-                    pts.append((_dot(p, n), ref, False))
-                else:
-                    failed += 1
-            pts = _unique_items(pts)
-            if not pts:
+        glines = [(g, _dot(p0, n), (lo, hi) if _same_dir(d, gdir) else (-hi, -lo))
+                  for g, d, p0, (lo, hi) in grids if _parallel(d, gdir)]
+        if not glines:
+            continue
+        near = [gl for gl in glines
+                if gl[2][0] - POS_TOL <= span[1] and gl[2][1] + POS_TOL >= span[0]]
+        groups = []          # [place, items]
+        seen = set()
+        for p, here in corners:
+            pos = _dot(p, n)
+            g, gpos, _ = _nearest_grid(p, near or glines, n, gdir)
+            if abs(pos - gpos) < POS_TOL:
+                continue                              # corner on the grid
+            key = (id(g), int(round(pos / POS_TOL)))
+            if key in seen:
+                continue                              # same value already
+            seen.add(key)
+            ref = _corner_reference(p, here, n)
+            if ref is None:
+                failed += 1
                 continue
-            lo, hi = pts[0][0], pts[-1][0]
-            between = [(gpos, Reference(g), True) for g, gpos, _ in near
-                       if lo + POS_TOL < gpos < hi - POS_TOL]
-            edge = max(along_all) if sigma > 0 else min(along_all)
-            # row I: every corner of the side + grids between
-            row1 = _unique_items(pts + between)
-            m, f = _chain(doc, view, row1, gdir, n, edge + sigma * layer, dim_type)
+            bis = (sum(sg.n[0] for sg in here), sum(sg.n[1] for sg in here))
+            side = 1.0 if _dot(bis, gdir) >= 0 else -1.0
+            place = _dot(p, gdir) + side * off
+            items = [(pos, ref, False), (gpos, Reference(g), True)]
+            for grp in groups:
+                if abs(grp[0] - place) < POS_TOL:
+                    grp[1].extend(items)
+                    break
+            else:
+                groups.append([place, items])
+        for place, items in groups:
+            m, f = _chain(doc, view, _unique_items(items), gdir, n, place, dim_type)
             made += m
             failed += f
-            # row II: outermost corners + grids between (or nearest outside grid)
-            ext = [pts[0], pts[-1]] if len(pts) > 1 else [pts[0]]
-            grid_items = list(between)
-            if not grid_items and lines:
-                cand = []
-                for e in ext:
-                    pe = (n[0] * e[0] + gdir[0] * edge, n[1] * e[0] + gdir[1] * edge)
-                    g, gpos, _ = _nearest_grid(pe, near or lines, n, gdir)
-                    cand.append((abs(gpos - e[0]), gpos, g))
-                dist, gpos, g = min(cand, key=lambda c: c[0])
-                if dist >= POS_TOL:
-                    grid_items = [(gpos, Reference(g), True)]
-            row2 = _unique_items(ext + grid_items)
-            if [round(it[0] / POS_TOL) for it in row2] == [round(it[0] / POS_TOL) for it in row1]:
-                continue      # same as row I
-            m, f = _chain(doc, view, row2, gdir, n, edge + sigma * 2 * layer, dim_type)
-            made += m
-            failed += f
-    return made, failed, not grids
+    return made, failed, False
 
 
 # --------------------------------------------------------------------------
@@ -769,11 +765,11 @@ def auto_dim():
     try:
         snap = _snap_distance(dim_type)
         layer = snap * _scale(view) if snap else None   # model distance per layer
-        axes = _axes(_grids_in_view(doc, view), outer)
-        angled = [sg for sg in outer if not any(_parallel(sg.t, a) for a in axes)]
-        edge_made, edge_failed = dim_edges(doc, view, angled, dim_type, outer + ends,
+        lines_ = key_lines(outer)
+        edge_made, edge_failed = dim_edges(doc, view, lines_, dim_type, outer + ends,
                                            offset=layer)
-        grid_made, grid_failed, no_grid = dim_chains(doc, view, outer, dim_type, layer)
+        grid_made, grid_failed, no_grid = dim_points(doc, view, lines_, dim_type,
+                                                     offset=2 * layer if layer else None)
         t.Commit()
     except Exception as ex:
         if t.HasStarted() and not t.HasEnded():
@@ -781,8 +777,8 @@ def auto_dim():
         forms.alert("Auto Dim failed:\n{}".format(ex), title=TITLE)
         return
 
-    lines = ["Created {} dimension string(s) (rows I / II per side) and {} angled-edge "
-             "dimension(s) for {} element(s).".format(grid_made, edge_made, len(elements))]
+    lines = ["Created {} corner -> grid dimension(s) and {} edge length dimension(s) "
+             "for {} element(s).".format(grid_made, edge_made, len(elements))]
     if snap:
         lines.append(u"Type '{}': Dimension Line Snap Distance {:g} mm -> layers "
                      u"{:g} mm / {:g} mm.".format(_type_name(dim_type), round(snap * 304.8, 2),

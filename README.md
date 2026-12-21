@@ -1,7 +1,7 @@
 # Vsgn-Align – pyRevit extension
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.127
+**Version:** 1.128
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -40,7 +40,7 @@ spot elevations and viewports in Revit.
 
 | Panel | Command | Description |
 |---|---|---|
-| Dim | Auto Dim | In a plan view, after choosing a linear dimension type: on every side of the outer outline, row I = a string through every corner of that side and the grids between them, row II = the outermost corners + the grids between them (or the nearest grid). Angled edges keep a length dimension. Rows at 1x / 2x the type's snap distance |
+| Dim | Auto Dim | In a plan view, after choosing a linear dimension type: every main corner of the outer outline (openings between wall ends bridged) to the nearest grid of the 2 main grid directions, next to the corner, corners on one line joined into one string; plus the length of every edge between main corners |
 
 Select elements first and click a command, or click a command, pick elements and press **Finish**.
 
@@ -76,6 +76,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.128** – Auto Dim: main corners only (wall ends at openings skipped), corner -> grid dims next to each corner, joined into a string when on the same line; every edge length between main corners. Help is a regular button.
 * **1.127** – Auto Dim in rows: per side, row I = string through every corner + grids between, row II = outermost corners + grids (or nearest grid). Replaces the separate corner dims that overlapped.
 * **1.126** – Auto Dim lists only Linear dimension types (the snap distance was read from a same-named Aligned type) and reports the snap distance used. Untangle Horizontal and Arrange hidden (moved to `_disabled/`); Settings / About / Help on the 3-row grid.
 * **1.125** – Auto Dim: dimension layers follow the chosen type's Dimension Line Snap Distance (edge dims 1x, grid dims 2x).
