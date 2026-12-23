@@ -3,7 +3,7 @@
 __title__ = "Help"
 __author__ = "Tu Thanh Nhan"
 
-URL = "https://github.com/t2narch-hub/vsgn.align#readme"
+URL = "https://github.com/t2narch-hub/vsgn.utility#readme"
 try:
     from pyrevit import script
     script.open_url(URL)

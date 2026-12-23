@@ -1,9 +1,9 @@
 # Vsgn-Utility – pyRevit extension
 
-*Formerly Vsgn-Align. The install name stays `VsgnAlign`, so existing installs keep updating with `pyrevit extensions update VsgnAlign`.*
+*Formerly Vsgn-Align. The install name stays `VsgnAlign`, so existing installs keep updating with `pyrevit extensions update VsgnUtility`.*
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.129
+**Version:** 1.130
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -61,23 +61,24 @@ Notes:
 ## Install
 
 ```bat
-pyrevit extend ui VsgnAlign https://github.com/t2narch-hub/vsgn.align.git
+pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 Then click **pyRevit ▸ Reload** in Revit.
 
 ## Update
 
-Click **pyRevit ▸ Update**, or run `pyrevit extensions update VsgnAlign`.
+Click **pyRevit ▸ Update**, or run `pyrevit extensions update VsgnUtility`.
 
 ## Uninstall
 
 ```bat
-pyrevit extensions delete VsgnAlign
+pyrevit extensions delete VsgnUtility
 ```
 
 ## Changelog
 
+* **1.130** – Repository renamed to `vsgn.utility`, install name `VsgnUtility`, tab folder `VsgnUtility.tab`. Saved settings, zones and thumbnails are kept.
 * **1.129** – Renamed Vsgn-Align to Vsgn-Utility (tab, windows, Undo names, About). Install name `VsgnAlign`, repository and saved settings are unchanged.
 * **1.128** – Auto Dim: main corners only (wall ends at openings skipped), corner -> grid dims next to each corner, joined into a string when on the same line; every edge length between main corners. Help is a regular button.
 * **1.127** – Auto Dim in rows: per side, row I = string through every corner + grids between, row II = outermost corners + grids (or nearest grid). Replaces the separate corner dims that overlapped.
