@@ -1,6 +1,11 @@
 # Vsgn-Utility – pyRevit extension
 
-*Formerly Vsgn-Align. The install name stays `VsgnAlign`, so existing installs keep updating with `pyrevit extensions update VsgnUtility`.*
+*Formerly Vsgn-Align (repository `vsgn.align`, install name `VsgnAlign`). To move an old install:*
+
+```bat
+pyrevit extensions delete VsgnAlign
+pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
+```
 
 **Author:** Tu Thanh Nhan  
 **Version:** 1.130
