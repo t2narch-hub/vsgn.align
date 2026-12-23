@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-vsgnalign_dim.py - Auto Dim of the Vsgn-Align pyRevit extension.
+vsgnalign_dim.py - Auto Dim of the Vsgn-Utility pyRevit extension.
 Author: Tu Thanh Nhan
 
 Select walls / floors / roofs / ceilings / foundations in a plan view, run Auto Dim:
@@ -33,7 +33,7 @@ from pyrevit import revit, forms, script
 
 __author__ = "Tu Thanh Nhan"
 
-TITLE = "Vsgn-Align - Auto Dim"
+TITLE = "Vsgn-Utility - Auto Dim"
 MM = 1.0 / 304.8
 EDGE_OFFSET_MM = 8.0      # fallback paper distance element -> edge dims (layer 1)
 GRID_OFFSET_MM = 16.0     # fallback paper distance corner -> grid dims (layer 2)
@@ -760,7 +760,7 @@ def auto_dim():
         forms.alert("No outer edge found on the selected elements.", title=TITLE)
         return
 
-    t = Transaction(doc, "Vsgn-Align - Auto Dim")
+    t = Transaction(doc, "Vsgn-Utility - Auto Dim")
     t.Start()
     try:
         snap = _snap_distance(dim_type)

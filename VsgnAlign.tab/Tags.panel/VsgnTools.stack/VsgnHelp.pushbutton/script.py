@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Open the Vsgn-Align guide (README on GitHub)."""
+"""Open the Vsgn-Utility guide (README on GitHub)."""
 __title__ = "Help"
 __author__ = "Tu Thanh Nhan"
 

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-vsgnalign_sb.py - SB Manager (section box manager) of the Vsgn-Align extension.
+vsgnalign_sb.py - SB Manager (section box manager) of the Vsgn-Utility extension.
 Author: Tu Thanh Nhan
 
 Modeless window: it stays open while you keep modeling in Revit. Every action
@@ -46,7 +46,7 @@ from System.Windows.Media.Imaging import BitmapImage, BitmapCacheOption, BitmapC
 
 __author__ = "Tu Thanh Nhan"
 
-TITLE = "Vsgn-Align - SB Manager"
+TITLE = "Vsgn-Utility - SB Manager"
 CONFIG_SECTION = "VsgnAlign"
 DEFAULT_GROUP = "3D view draft"
 NO_ZONE = "(No zone)"
@@ -263,7 +263,7 @@ def _make_thumb(uiapp, doc, view, doc_uid):
     """Export a PNG of the view cropped around its section box (API context only).
     The temporary crop is rolled back, nothing changes in the model."""
     tmp = tempfile.mkdtemp(prefix="vsgnsb_")
-    group = TransactionGroup(doc, "Vsgn-Align - Thumbnail")
+    group = TransactionGroup(doc, "Vsgn-Utility - Thumbnail")
     hooked = False
     try:
         try:
@@ -272,7 +272,7 @@ def _make_thumb(uiapp, doc, view, doc_uid):
         except Exception:
             pass
         group.Start()
-        t = Transaction(doc, "Vsgn-Align - Thumbnail crop")
+        t = Transaction(doc, "Vsgn-Utility - Thumbnail crop")
         t.Start()
         try:
             _crop_to_section_box(view)
@@ -493,7 +493,7 @@ class _JobHandler(IExternalEventHandler):
                         pass
 
     def GetName(self):
-        return "Vsgn-Align SB Manager"
+        return "Vsgn-Utility SB Manager"
 
 
 # --------------------------------------------------------------------------
@@ -502,7 +502,7 @@ class _JobHandler(IExternalEventHandler):
 XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Vsgn-Align - SB Manager" Width="760" Height="660"
+        Title="Vsgn-Utility - SB Manager" Width="760" Height="660"
         MinWidth="620" MinHeight="520" WindowStartupLocation="CenterScreen"
         ShowInTaskbar="False" FontSize="12" ResizeMode="CanResizeWithGrip">
   <Window.Resources>
@@ -965,7 +965,7 @@ class SBManager(forms.WPFWindow):
 
     # --------------------------------------------------------- transactions
     def _run(self, name, work):
-        t = Transaction(self.doc, "Vsgn-Align - " + name)
+        t = Transaction(self.doc, "Vsgn-Utility - " + name)
         t.Start()
         try:
             result = work()

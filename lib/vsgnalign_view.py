@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-vsgnalign_view.py - View tools of the Vsgn-Align pyRevit extension.
+vsgnalign_view.py - View tools of the Vsgn-Utility pyRevit extension.
 Author: Tu Thanh Nhan
 
   Crop          : crop the active view tightly around the selected elements
@@ -25,7 +25,7 @@ from pyrevit import revit, forms, script
 
 __author__ = "Tu Thanh Nhan"
 
-TITLE = "Vsgn-Align"
+TITLE = "Vsgn-Utility"
 MM_TO_FT = 1.0 / 304.8
 EPS = 1e-9
 CONFIG_SECTION = "VsgnAlign"
@@ -200,7 +200,7 @@ def crop():
     m = CROP_MARGIN_MM * MM_TO_FT * _scale(view)
     minx, miny, maxx, maxy = box
 
-    t = Transaction(doc, "Vsgn-Align - Crop")
+    t = Transaction(doc, "Vsgn-Utility - Crop")
     t.Start()
     try:
         _save_crop_state(view)
@@ -236,7 +236,7 @@ def uncrop():
     key = _crop_key(view)
     raw = _get_saved(cfg, key)
 
-    t = Transaction(doc, "Vsgn-Align - Uncrop")
+    t = Transaction(doc, "Vsgn-Utility - Uncrop")
     t.Start()
     try:
         if raw:
@@ -428,7 +428,7 @@ def quick_arrange():
         pass
 
     total, skipped, notes = 0, 0, []
-    t = Transaction(doc, "Vsgn-Align - Quick Arrange")
+    t = Transaction(doc, "Vsgn-Utility - Quick Arrange")
     t.Start()
     try:
         for v in views:

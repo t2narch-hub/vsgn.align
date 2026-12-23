@@ -2,12 +2,12 @@
   "type": "extension",
   "rocket_mode_compatible": true,
   "name": "VsgnAlign",
-  "description": "Vsgn-Align - align, distribute, stack, untangle and arrange annotations; crop views and arrange grids / levels in Revit.",
+  "description": "Vsgn-Utility - align, distribute, stack, untangle and arrange annotations; crop views and arrange grids / levels in Revit.",
   "author": "Tu Thanh Nhan",
   "author_profile": "",
   "url": "",
   "website": "",
   "image": "",
   "dependencies": [],
-  "version": "1.128"
+  "version": "1.129"
 }

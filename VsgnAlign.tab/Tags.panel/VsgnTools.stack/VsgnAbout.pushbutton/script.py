@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Show Vsgn-Align version, author and Revit version."""
+"""Show Vsgn-Utility version, author and Revit version."""
 __title__ = "About"
 __author__ = "Tu Thanh Nhan"
 
@@ -29,7 +29,7 @@ def _version():
 
 
 lines = [
-    "Vsgn-Align",
+    "Vsgn-Utility",
     "Version: {}".format(_version()),
     "Author: Tu Thanh Nhan",
     "",
@@ -39,4 +39,4 @@ try:
 except Exception:
     pass
 
-forms.alert("\n".join(lines), title="Vsgn-Align - About", warn_icon=False)
+forms.alert("\n".join(lines), title="Vsgn-Utility - About", warn_icon=False)

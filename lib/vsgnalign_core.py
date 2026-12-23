@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-vsgnalign_core.py - Core library of the Vsgn-Align pyRevit extension.
+vsgnalign_core.py - Core library of the Vsgn-Utility pyRevit extension.
 Author: Tu Thanh Nhan
 
 Commands:
@@ -34,7 +34,7 @@ except Exception:
 from pyrevit import revit, forms
 
 __author__ = "Tu Thanh Nhan"
-__version__ = "1.128"   # +0.001 per release; after 1.199 -> 2.000
+__version__ = "1.129"   # +0.001 per release; after 1.199 -> 2.000
 
 EPS = 1e-9
 MM_TO_FT = 1.0 / 304.8
@@ -43,7 +43,7 @@ CONFIG_SECTION = "VsgnAlign"
 MIN_SHOULDER_MM = 2.0  # shortest horizontal shoulder kept when a text moves
 LAYOUT_TOL = 1e-4     # ft (~0.03 mm) - layout is considered settled below this
 LAYOUT_MAX_PASSES = 4 # measure -> move -> re-measure passes
-TITLE = "Vsgn-Align"
+TITLE = "Vsgn-Utility"
 
 
 # --------------------------------------------------------------------------
@@ -186,7 +186,7 @@ def _quiet(t):
 def _temp_tx(doc, inside):
     if inside:
         return SubTransaction(doc)
-    t = Transaction(doc, "Vsgn-Align - measure")
+    t = Transaction(doc, "Vsgn-Utility - measure")
     _quiet(t)
     return t
 
@@ -735,7 +735,7 @@ def align(mode):
     if res is None:
         return
     doc, view, frame, items = res
-    name = "Vsgn-Align - Align " + mode.capitalize()
+    name = "Vsgn-Utility - Align " + mode.capitalize()
 
     if mode in ("left", "right") and any(i.kind == "text" for i in items):
         # Text notes: first align the lines inside each note (Revit "Align Text
@@ -812,7 +812,7 @@ def distribute(direction):
             i.dy = cursor - i.max_y
             cursor -= i.h + gap
 
-    _apply(doc, items, frame, "Vsgn-Align - Distribute " + direction.capitalize())
+    _apply(doc, items, frame, "Vsgn-Utility - Distribute " + direction.capitalize())
 
 
 def stack_vertical():
@@ -824,7 +824,7 @@ def stack_vertical():
     doc, view, frame, items = res
     order = sorted(items, key=lambda i: -i.cy)
     _sequence_layout(doc, view, frame, items, order, "vertical",
-                     "Vsgn-Align - Stack Vertical")
+                     "Vsgn-Utility - Stack Vertical")
 
 
 def _text_size(element, view):
@@ -1077,7 +1077,7 @@ def untangle(direction, align=None):
 
     for i in items:
         i.leader = leader_geometry(doc, i.element, frame, i.anchor)
-    name = "Vsgn-Align - Untangle " + direction.capitalize()
+    name = "Vsgn-Utility - Untangle " + direction.capitalize()
     if align:
         name += " + Align " + align.capitalize()
     _sequence_layout(doc, view, frame, items, _best_order, direction, name, align)
@@ -1394,7 +1394,7 @@ def arrange():
                 pass
 
     _notify_skipped(skipped)
-    _apply(doc, items, frame, "Vsgn-Align - Arrange Tags", pre_action=turn_on_leaders)
+    _apply(doc, items, frame, "Vsgn-Utility - Arrange Tags", pre_action=turn_on_leaders)
 
 
 # --------------------------------------------------------------------------

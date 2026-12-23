@@ -1,7 +1,9 @@
-# Vsgn-Align – pyRevit extension
+# Vsgn-Utility – pyRevit extension
+
+*Formerly Vsgn-Align. The install name stays `VsgnAlign`, so existing installs keep updating with `pyrevit extensions update VsgnAlign`.*
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.128
+**Version:** 1.129
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -11,7 +13,7 @@ spot elevations and viewports in Revit.
 * No administrator rights needed: pyRevit installs per user and the extension loads from GitHub.
 * Every command is a single Undo step.
 
-## Commands (tab **Vsgn-Align**)
+## Commands (tab **Vsgn-Utility**)
 
 | Panel | Column 1 | Column 2 | Column 3 |
 |---|---|---|---|
@@ -29,7 +31,7 @@ spot elevations and viewports in Revit.
   *+ Left / Right* lines the texts up on their left / right edges, *+ Top / Bottom* on the top / bottom of the letters.
 * **Arrange**: place tags around the view crop region (Left & Right / Top & Bottom / All sides).
 * **Settings**: gap between texts in % of the text height (default 15%), saved per user.
-* **About**: Vsgn-Align version, author and Revit version (include it when reporting problems).
+* **About**: Vsgn-Utility version, author and Revit version (include it when reporting problems).
 
 | Panel | Command | Description |
 |---|---|---|
@@ -59,7 +61,7 @@ Notes:
 ## Install
 
 ```bat
-pyrevit extend ui VsgnAlign https://github.com/<your-username>/Vsgn-Align.git
+pyrevit extend ui VsgnAlign https://github.com/t2narch-hub/vsgn.align.git
 ```
 
 Then click **pyRevit ▸ Reload** in Revit.
@@ -76,6 +78,7 @@ pyrevit extensions delete VsgnAlign
 
 ## Changelog
 
+* **1.129** – Renamed Vsgn-Align to Vsgn-Utility (tab, windows, Undo names, About). Install name `VsgnAlign`, repository and saved settings are unchanged.
 * **1.128** – Auto Dim: main corners only (wall ends at openings skipped), corner -> grid dims next to each corner, joined into a string when on the same line; every edge length between main corners. Help is a regular button.
 * **1.127** – Auto Dim in rows: per side, row I = string through every corner + grids between, row II = outermost corners + grids (or nearest grid). Replaces the separate corner dims that overlapped.
 * **1.126** – Auto Dim lists only Linear dimension types (the snap distance was read from a same-named Aligned type) and reports the snap distance used. Untangle Horizontal and Arrange hidden (moved to `_disabled/`); Settings / About / Help on the 3-row grid.
