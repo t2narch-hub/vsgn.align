@@ -34,7 +34,7 @@ except Exception:
 from pyrevit import revit, forms
 
 __author__ = "Tu Thanh Nhan"
-__version__ = "1.130"   # +0.001 per release; after 1.199 -> 2.000
+__version__ = "1.131"   # +0.001 per release; after 1.199 -> 2.000
 
 EPS = 1e-9
 MM_TO_FT = 1.0 / 304.8
@@ -332,14 +332,19 @@ def _elbow_shift(frame, elbow, attach, dx, dy, min_len):
     return frame.vec(ddx, dy)
 
 
-def _move_spot_text(spot, frame, dx, dy):
-    """Real move of a spot text: elbow (shoulder start) stays, shoulder stretches."""
+def _move_spot_text(spot, frame, dx, dy, elbow_u=None):
+    """Real move of a spot text: elbow (shoulder start) stays, shoulder stretches.
+    With elbow_u the elbow goes to that position across the view (Untangle)."""
     v = frame.vec(dx, dy)
     shoulder_v = None
     try:
         if _spot_has_leader(spot) and spot.LeaderHasShoulder:
-            shoulder_v = _elbow_shift(frame, spot.LeaderShoulderPosition,
-                                      spot.LeaderEndPosition, dx, dy, _min_shoulder(spot))
+            if elbow_u is not None:
+                su = frame.to2d(spot.LeaderShoulderPosition)[0]
+                shoulder_v = frame.vec(elbow_u - su, dy)
+            else:
+                shoulder_v = _elbow_shift(frame, spot.LeaderShoulderPosition,
+                                          spot.LeaderEndPosition, dx, dy, _min_shoulder(spot))
     except Exception:
         shoulder_v = None
     return _move_spot(spot, v, shoulder_v)
@@ -575,7 +580,7 @@ def _move(doc, item, frame):
     v = frame.vec(item.dx, item.dy)
     e = item.element
     if item.kind == "spot":
-        if not _move_spot_text(e, frame, item.dx, item.dy):
+        if not _move_spot_text(e, frame, item.dx, item.dy, getattr(item, "elbow_u", None)):
             raise _SpotNotMovable()
         return
     if item.kind == "tag":
@@ -585,7 +590,7 @@ def _move(doc, item, frame):
         except Exception:
             pass
     if item.kind == "text":
-        _move_text(doc, e, frame, item.dx, item.dy)
+        _move_text(doc, e, frame, item.dx, item.dy, getattr(item, "elbow_u", None))
         return
     ElementTransformUtils.MoveElement(doc, e.Id, v)
 
@@ -597,7 +602,7 @@ def _text_leaders(note):
         return []
 
 
-def _move_text(doc, note, frame, dx, dy):
+def _move_text(doc, note, frame, dx, dy, elbow_u=None):
     """Move the text; leader arrow points stay, leader elbows keep their horizontal
     position (the horizontal segment to the text stretches)."""
     v = frame.vec(dx, dy)
@@ -617,7 +622,9 @@ def _move_text(doc, note, frame, dx, dy):
     for ld, (end, elbow, anchor) in zip(leaders, saved):
         try:
             if elbow is not None:
-                if anchor is not None:
+                if elbow_u is not None:
+                    ld.Elbow = elbow.Add(frame.vec(elbow_u - frame.to2d(elbow)[0], dy))
+                elif anchor is not None:
                     ld.Elbow = elbow.Add(_elbow_shift(frame, elbow, anchor, dx, dy, min_len))
                 else:
                     ld.Elbow = elbow.Add(frame.vec(0.0, dy))
@@ -933,18 +940,27 @@ def _sequence_layout(doc, view, frame, items, order, direction, name, align=None
         else:
             start = min(i.min_x for i in items)
         target = _align_target(items, align, sizes)
+        elbow_u = {}
         if callable(order):
+            _plan_elbows(items, direction, align, target,
+                         MIN_SHOULDER_MM * MM_TO_FT * _scale(view))
+            elbow_u = dict((_key(i.element), i.elbow_u) for i in items
+                           if getattr(i, "elbow_u", None) is not None)
             order = order(items, direction, start, gap, sizes, align, target)
         order_keys = [_key(i.element) for i in order]
         elements = [i.element for i in items]
+        elbow_done = set()
 
         current = items
         for _ in range(LAYOUT_MAX_PASSES):
             by_key = dict((_key(i.element), i) for i in current)
             seq = [by_key[k] for k in order_keys if k in by_key]
+            for i in seq:
+                i.elbow_u = elbow_u.get(_key(i.element))
             _place_sequence(seq, direction, start, gap, sizes, align, target)
             moving = [i for i in seq
-                      if (abs(i.dx) > LAYOUT_TOL or abs(i.dy) > LAYOUT_TOL)
+                      if (abs(i.dx) > LAYOUT_TOL or abs(i.dy) > LAYOUT_TOL
+                          or (i.elbow_u is not None and _key(i.element) not in elbow_done))
                       and _key(i.element) not in failed
                       and _key(i.element) not in spot_failed]
             if not moving:
@@ -952,6 +968,7 @@ def _sequence_layout(doc, view, frame, items, order, direction, name, align=None
             for i in moving:
                 try:
                     _move(doc, i, frame)
+                    elbow_done.add(_key(i.element))
                 except _SpotNotMovable:
                     spot_failed.add(_key(i.element))
                 except Exception:
@@ -1190,8 +1207,12 @@ def _crossings(seq):
         if getattr(i, "leader", None):
             fixed, moving = i.leader
             pts = [fixed]
+            eu = getattr(i, "elbow_u", None)
             for (x, y), mode in moving:
-                pts.append((x + (i.dx if mode == "xy" else 0.0), y + i.dy))
+                if mode == "xy":
+                    pts.append((x + i.dx, y + i.dy))
+                else:
+                    pts.append((eu if eu is not None else x, y + i.dy))
             polys.append(pts)
         else:
             polys.append(None)
@@ -1224,14 +1245,58 @@ def _crossings(seq):
     return count
 
 
+def _plan_elbows(items, direction, align, target, min_len):
+    """Vertical untangle: put the leader elbows (text note elbow / spot shoulder)
+    of each side on one common vertical line, with one shoulder length (the
+    median of the current ones). Stacked in leader order, the leaders then run
+    parallel instead of crossing. Sets item.elbow_u (frame u) or leaves it None."""
+    for i in items:
+        i.elbow_u = None
+    if direction != "vertical":
+        return
+    sides = {-1: [], 1: []}
+    for i in items:
+        ld = getattr(i, "leader", None)
+        if not ld:
+            continue
+        elbows = [pt for pt, mode in ld[1] if mode == "y"]
+        anchors = [pt for pt, mode in ld[1] if mode == "xy"]
+        if not elbows or not anchors:
+            continue            # tags: their elbow moves with the head
+        eu, au = elbows[0][0], anchors[-1][0]
+        if abs(au - eu) < 1e-9:
+            continue
+        side = -1 if eu < au else 1
+        # where the leader joins the text, after the planned horizontal move
+        if align == "left":
+            dx = target - i.min_x
+        elif align == "right":
+            dx = target - i.max_x
+        else:
+            dx = 0.0
+        sides[side].append((i, au + dx, abs(au - eu)))
+    for side, group in sides.items():
+        if len(group) < 2:
+            continue
+        lengths = sorted(g[2] for g in group)
+        length = max(lengths[len(lengths) // 2], min_len)
+        if side < 0:
+            line = min(g[1] for g in group) - length
+        else:
+            line = max(g[1] for g in group) + length
+        for i, _, _ in group:
+            i.elbow_u = line
+
+
 def _best_order(items, direction, start, gap, sizes, align, target):
     """Pick the order with the fewest crossings. Exhaustive for up to 7 labels,
-    otherwise best simple order improved by neighbour swaps. Ties keep the order
-    closest to the leader targets (top -> bottom / left -> right)."""
+    otherwise best simple order improved by neighbour swaps. The base is the order
+    the user already gave the texts (top -> bottom / left -> right); another order
+    is only taken when it has fewer crossings, ties keep the user's order."""
     if direction == "vertical":
-        base = sorted(items, key=lambda i: -i.anchor[1])
+        base = sorted(items, key=lambda i: -i.cy)
     else:
-        base = sorted(items, key=lambda i: i.anchor[0])
+        base = sorted(items, key=lambda i: i.cx)
     rank = dict((id(i), k) for k, i in enumerate(base))
 
     def cost(seq):

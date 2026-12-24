@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.130
+**Version:** 1.131
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -83,6 +83,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.131** – Untangle Vertical (+ Left / Right): keeps the order you gave the texts unless another order has fewer crossings; leader elbows (text notes, spot shoulders) on each side are put on one vertical line so stacked leaders run parallel instead of crossing.
 * **1.130** – Repository renamed to `vsgn.utility`, install name `VsgnUtility`, tab folder `VsgnUtility.tab`. Saved settings, zones and thumbnails are kept.
 * **1.129** – Renamed Vsgn-Align to Vsgn-Utility (tab, windows, Undo names, About). Install name `VsgnAlign`, repository and saved settings are unchanged.
 * **1.128** – Auto Dim: main corners only (wall ends at openings skipped), corner -> grid dims next to each corner, joined into a string when on the same line; every edge length between main corners. Help is a regular button.
