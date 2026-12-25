@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.131
+**Version:** 1.132
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -43,6 +43,7 @@ spot elevations and viewports in Revit.
 | View | Crop | Fit the crop region of the active view around the selected elements (5 mm paper margin) |
 | View | Uncrop | Restore the crop state the view had before Crop (or turn the crop off) |
 | View | SB Manager | Save the active section box as a 3D view in a zone (Project Browser: folder > "3D view draft" > zone); apply / open / update / rename / delete saved boxes. Modeless window with thumbnails |
+| Manage | Name Manager | Review and batch-rename Views (View Name, Title on Sheet), View Templates, Sheets (Sheet Number, Sheet Name), Families and Types. Find & Replace, Prefix/Suffix, letter case or typing in the grid; empty names, refused characters and duplicates flagged before applying; one transaction. Double-click opens a view/sheet or selects placed elements. Modeless window |
 | View | Quick Arrange | Select view(s) on a sheet: grids / levels switch to 2D and their ends are set a given distance (mm on paper) outside the crop region |
 
 | Panel | Command | Description |
@@ -83,6 +84,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.132** – New **Name Manager** (panel Manage): review and batch-rename Views (View Name, Title on Sheet), View Templates, Sheets (Sheet Number, Sheet Name), Families and Types with Find & Replace, Prefix/Suffix, letter case or direct typing; invalid characters and duplicate names are flagged before applying; one transaction, one Ctrl+Z.
 * **1.131** – Untangle Vertical (+ Left / Right): keeps the order you gave the texts unless another order has fewer crossings; leader elbows (text notes, spot shoulders) on each side are put on one vertical line so stacked leaders run parallel instead of crossing.
 * **1.130** – Repository renamed to `vsgn.utility`, install name `VsgnUtility`, tab folder `VsgnUtility.tab`. Saved settings, zones and thumbnails are kept.
 * **1.129** – Renamed Vsgn-Align to Vsgn-Utility (tab, windows, Undo names, About). Install name `VsgnAlign`, repository and saved settings are unchanged.

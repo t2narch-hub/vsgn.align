@@ -1,0 +1,12 @@
+title: "Name\nManager"
+tooltip: |
+  Review and batch-rename in one window:
+  Views (View Name, Title on Sheet), View Templates, Sheets (Sheet Number,
+  Sheet Name), Families (Family Name) and Types (Type Name, incl. wall/floor types).
+  Stage new names with Find & Replace, Prefix, Suffix, letter case, or type them
+  in the "New name" cell. Empty names, characters Revit refuses ( \ : { } [ ] | ; < > ? ` ~ )
+  and names used twice are flagged in red before anything is written.
+  Apply renames everything in one step: one Ctrl+Z undoes it.
+  Double-click a row to open the view/sheet, or select the placed elements of a family/type.
+  The window stays open while you work in Revit.
+author: Tu Thanh Nhan
